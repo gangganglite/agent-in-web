@@ -1,0 +1,15 @@
+[mcp_servers.remote_test]
+url = "http://127.0.0.1:9/mcp"
+[mcp_servers.remote_test.http_headers]
+Authorization = "Bearer AIW-FAKE-E2E-MCP"
+[mcp_servers.local_test]
+command = "python3"
+args = ["server.py"]
+[mcp_servers.local_test.env]
+TOKEN = "AIW-FAKE-E2E-ENV"
+[mcp_servers.disabled_one]
+enabled = false
+command = "python3"
+[mcp_servers.env_secret]
+url = "http://127.0.0.1:9/mcp"
+bearer_token_env_var = "TOKEN"

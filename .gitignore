@@ -1,0 +1,22 @@
+# 一些无需同步的
+/.codex/
+/.my-ai-infra/
+/my-ai-infra.json
+/mai-specs/
+
+#运行环境相关
+data/
+backend/.venv/
+backend/.env
+frontend/node_modules/
+frontend/dist/
+.run/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+frontend/test-results/
+frontend/playwright-report/
+
+# 其他
+.idea
+.DS_Store

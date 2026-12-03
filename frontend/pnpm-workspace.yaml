@@ -1,0 +1,10 @@
+allowBuilds:
+    msw: false
+    protobufjs: true
+    sharp: false
+    unrs-resolver: false
+
+ignoredBuiltDependencies:
+    - msw
+
+minimumReleaseAge: 10080
