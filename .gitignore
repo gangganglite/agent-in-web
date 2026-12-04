@@ -1,7 +1,7 @@
 # 一些无需同步的
 /.codex/
 /.my-ai-infra/
-/my-ai-infra.json
+/.my-ai-infra.json
 /mai-specs/
 
 #运行环境相关
