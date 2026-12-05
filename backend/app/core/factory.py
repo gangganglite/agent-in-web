@@ -2,10 +2,12 @@ from agentscope.app import create_app
 from agentscope.app.deps import get_current_user_id
 from agentscope.app.message_bus import InMemoryMessageBus
 from agentscope.app.storage import AsyncSQLAlchemyStorage
+from agentscope.credential import CredentialFactory
 from fastapi import FastAPI, HTTPException, Request, status
 
 from app.config import Settings
 from app.core.agent_cls import ConsoleAgent
+from app.core.catalog_model import CatalogCredential
 from app.core.workspace_manager import AgentWorkspaceManager
 
 
@@ -20,6 +22,7 @@ async def scoped_user_id(request: Request) -> str:
 
 
 def build_core_app(settings: Settings, workspace_manager: AgentWorkspaceManager) -> FastAPI:
+    CredentialFactory.register_credential(CatalogCredential)
     storage = AsyncSQLAlchemyStorage(
         f"sqlite+aiosqlite:///{settings.data_dir / 'agentscope.db'}",
         engine_kwargs={"hide_parameters": True},

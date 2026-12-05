@@ -1,9 +1,11 @@
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from app.agents.delete import router as delete_router
@@ -17,6 +19,7 @@ from app.auth.routes import router as auth_router
 from app.config import Settings, ensure_data_dir
 from app.core.allowlist import Allowlist
 from app.core.factory import build_core_app
+from app.core.http_errors import sanitized_validation_error
 from app.core.workspace_manager import AgentWorkspaceManager
 from app.credentials import router as credentials_router
 from app.db import close_engine, init_console_db, make_engine, make_sessionmaker
@@ -61,12 +64,14 @@ def build_app(settings: Settings | None = None) -> FastAPI:
     core_app = build_core_app(settings, workspace_manager)
 
     app = FastAPI(lifespan=lifespan)
+    app.exception_handler(RequestValidationError)(sanitized_validation_error)
     app.state.settings = settings
     app.state.clock = lambda: int(time.time())
     app.state.console_engine = console_engine
     app.state.console_sessionmaker = sessionmaker
     app.state.core_app = core_app
     app.state.storage = core_app.state.storage
+    app.state.credential_write_lock = asyncio.Lock()
     app.state.workspace_manager = workspace_manager
     app.state.mcp_store = mcp_store
 

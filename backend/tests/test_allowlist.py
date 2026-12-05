@@ -88,6 +88,21 @@ def test_every_upstream_route_is_allowed_or_blocked(
     assert blocked_count == 117 - len(ALLOWED_ROUTES)
 
 
+def test_mounted_upstream_app_handles_its_own_validation_errors(
+    app_ctx: AppContext, make_user: Callable[[str, str], None]
+) -> None:
+    make_user("validation-user", PASSWORD)
+    client = app_ctx.client
+    assert login(client, "validation-user", PASSWORD).status_code == 200
+
+    response = client.post("/api/as/agent/", json={"name": 123})
+
+    assert response.status_code == 422
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["body", "name"]
+    assert error["input"] == 123
+
+
 def test_workspace_status_has_no_mcp_or_secret_fields(
     app_ctx: AppContext, make_user: Callable[[str, str], None]
 ) -> None:

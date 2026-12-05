@@ -66,6 +66,29 @@ def test_failed_login_lock_and_expiry(
     assert user.locked_until is None
 
 
+def test_login_validation_does_not_echo_password(app_ctx: AppContext, caplog) -> None:
+    password = "FAKE-LOGIN-PASSWORD"
+    client = app_ctx.client
+    missing_username = client.post("/api/auth/login", json={"password": password})
+    malformed_json = client.post(
+        "/api/auth/login",
+        content=f'{{"password":"{password}",',
+        headers={"content-type": "application/json"},
+    )
+
+    assert missing_username.status_code == 422
+    assert malformed_json.status_code == 422
+    missing_error = missing_username.json()["detail"][0]
+    parse_error = malformed_json.json()["detail"][0]
+    assert missing_error["loc"] == ["body", "username"]
+    assert parse_error["type"] == "json_invalid"
+    for error in (missing_error, parse_error):
+        assert set(error) == {"loc", "type", "msg"}
+    assert password not in missing_username.text
+    assert password not in malformed_json.text
+    assert password not in caplog.text
+
+
 def test_cookie_attributes_and_secure_flag(
     tmp_path: Path, app_ctx: AppContext, make_user: Callable[[str, str], None]
 ) -> None:
