@@ -102,11 +102,20 @@ def fake_responses() -> Generator[object, None, None]:
 
 
 def create_credential(
-    client: TestClient, base_url: str, api_key: str = "AIW-TEST-MODEL-KEY"
+    client: TestClient,
+    base_url: str,
+    api_key: str = "AIW-TEST-MODEL-KEY",
+    *,
+    models: list[dict] | None = None,
 ) -> str:
     response = client.post(
         "/api/credentials",
-        json={"name": "test-model", "base_url": base_url, "api_key": api_key},
+        json={
+            "name": "test-model",
+            "base_url": base_url,
+            "api_key": api_key,
+            "models": models if models is not None else [{"id": "fake-model"}],
+        },
     )
     assert response.status_code == 201
     return response.json()["credential_id"]

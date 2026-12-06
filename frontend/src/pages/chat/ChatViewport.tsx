@@ -12,10 +12,9 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { ChatModelConfig, UpdateSessionRequest } from '@/api';
-import { sessionApi } from '@/api';
 import MCPSvg from '@/assets/images/mcp.svg?react';
 import { ChatContent } from '@/components/chat/ChatContent.tsx';
-import { CreateCredentialDialog } from '@/components/dialog/CreateCredentialDialog';
+import { CredentialDialog } from '@/components/dialog/CredentialDialog';
 import { BackgroundTasksPanel } from '@/components/panel/BackgroundTasksPanel';
 import { FilesPanel } from '@/components/panel/FilesPanel';
 import { McpPanel } from '@/components/panel/McpPanel';
@@ -42,7 +41,12 @@ import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from '@/comp
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAgentAssets } from '@/hooks/useAgentAssets';
-import { useAvailableModels } from '@/hooks/useAvailableModels';
+import {
+	firstModel,
+	hasValidLevel,
+	lookupModel,
+	useAvailableModels,
+} from '@/hooks/useAvailableModels';
 import { useBackgroundTasks } from '@/hooks/useBackgroundTasks';
 import { useMessages } from '@/hooks/useMessages';
 import { useSessions } from '@/hooks/useSessions';
@@ -61,6 +65,7 @@ interface ChatViewportProps {
 	 * workspace drive every control rendered here.
 	 */
 	sessionId: string | null;
+	onStartWithModel?: (model: ChatModelConfig) => Promise<void>;
 	/**
 	 * Optional hook invoked when a server-side change to this session
 	 * or its team arrives on the SSE stream. The outer page owns the
@@ -159,13 +164,25 @@ function closePanelInLayout(layout: PanelKey[][], key: PanelKey): PanelKey[][] {
  *   session is selected yet.
  * @returns The right-side main JSX of the chat page.
  */
-export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatViewportProps) {
+export function ChatViewport({
+	agentId,
+	sessionId,
+	onStartWithModel,
+	onSessionsChanged,
+}: ChatViewportProps) {
 	const { t } = useTranslation();
 	const { sessions, refetch: refetchSessions, update: updateSession } = useSessions(agentId);
 	const view = sessions.find((v) => v.session.id === sessionId) ?? null;
-	const { groups } = useAvailableModels();
+	const catalog = useAvailableModels();
 
-	const [selectedModel, setSelectedModel] = useState<ChatModelConfig | null>(null);
+	const selectedModel = view?.session.config.chat_model_config ?? null;
+	const selectedModelCard = lookupModel(catalog.credentials, selectedModel) ?? null;
+	const fallback = view?.session.config.fallback_chat_model_config;
+	const fallbackCard = lookupModel(catalog.credentials, fallback);
+	const invalidFallback = fallback && (!fallbackCard || !hasValidLevel(fallbackCard, fallback));
+	const invalidLevel =
+		selectedModel && selectedModelCard && !hasValidLevel(selectedModelCard, selectedModel);
+	const first = useMemo(() => firstModel(catalog.credentials), [catalog.credentials]);
 	const [credentialOpen, setCredentialOpen] = useState(false);
 	const [tasksContext, setTasksContext] = useState<TaskContext | null>(null);
 	const [configPending, setConfigPending] = useState(false);
@@ -331,21 +348,23 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 	 * must not reference a `const` declared after it.
 	 *
 	 * @param body - The PATCH body.
-	 * @param apply - Mirrors the change into local state on success.
+	 * @param options - Silence errors for the initial automatic selection.
 	 */
 	const patchConfig = useCallback(
-		async (body: UpdateSessionRequest, apply?: () => void) => {
-			if (!sessionId || !agentId) return;
+		async (body: UpdateSessionRequest, options?: { silent?: boolean }) => {
+			if (!sessionId || !agentId || configWrite.current) return;
 			const write = Symbol();
 			configWrite.current = write;
 			setConfigPending(true);
 			try {
-				await updateSession(sessionId, body);
-				if (configWrite.current === write) apply?.();
+				await updateSession(sessionId, body, options);
 			} catch {
 				// Toast already shown; local state deliberately untouched.
 			} finally {
-				if (configWrite.current === write) setConfigPending(false);
+				if (configWrite.current === write) {
+					configWrite.current = null;
+					setConfigPending(false);
+				}
 			}
 		},
 		[sessionId, agentId, updateSession],
@@ -499,57 +518,6 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 		refetchSessions();
 	}, [sessionId, view, refetchSessions]);
 
-	// Reset local UI state when the target session changes. Otherwise
-	// the model select (and disabled-state guards on `send`) would
-	// show the previous session's model during the in-flight window
-	// before `view` repopulates — and an immediate send would post to
-	// a session whose backend config doesn't actually have that model.
-	useEffect(() => {
-		setSelectedModel(null);
-	}, [sessionId]);
-
-	const selectedModelCard = useMemo(() => {
-		if (!selectedModel) return null;
-		const items = groups[selectedModel.type];
-		if (!items) return null;
-		for (const { models } of items) {
-			const card = models.find(
-				(m) =>
-					m.name === selectedModel.model &&
-					(!selectedModel.model_class || m.model_class === selectedModel.model_class),
-			);
-			if (card) return card;
-		}
-		return null;
-	}, [groups, selectedModel]);
-
-	/**
-	 * Pick the first model the available-models endpoint surfaces, used
-	 * as a sensible default when the current session has no model
-	 * configured yet.
-	 *
-	 * @returns The first available `ChatModelConfig`, or `null` when
-	 *   no credentials / models are configured.
-	 */
-	const getFirstAvailableModel = (): ChatModelConfig | null => {
-		// Only the Responses implementation is supported in this release.
-		for (const [type, items] of Object.entries(groups)) {
-			for (const item of items) {
-				const model = item.models.find((card) => card.model_class === 'openai_response');
-				if (model) {
-					return {
-						type,
-						credential_id: item.credential.id,
-						model: model.name,
-						model_class: model.model_class,
-						parameters: {},
-					};
-				}
-			}
-		}
-		return null;
-	};
-
 	// Seed tasks from the session snapshot ONCE per
 	// session, then leave them to the CustomEvent(name="state_updated")
 	// stream via `handleStateUpdated`.
@@ -574,44 +542,15 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 		setTasksContext((state?.tasks_context as TaskContext) ?? null);
 	}, [view]);
 
-	// Sync selectedModel from the session record. If the session has no model configured yet, auto-pick
-	// the first available one and persist it back so subsequent
-	// reasoning has a model to call.
-	//
-	// Important: skip while `view` is still loading. Otherwise the
-	// in-flight window between "agentId changed" and "useSessions
-	// returned the new list" looks like "session has no model" and
-	// we would racily auto-select + persist the first available
-	// model, clobbering whatever the user had configured.
+	// An empty session may acquire its first model after the user adds a credential.
+	const attemptedDefault = useRef('');
 	useEffect(() => {
-		if (!view) return;
-		const sessionModel = view.session.config.chat_model_config;
-
-		if (sessionModel) {
-			setSelectedModel(sessionModel);
-		} else {
-			const firstModel = getFirstAvailableModel();
-			if (firstModel) {
-				setSelectedModel(firstModel);
-				if (sessionId && agentId) {
-					// `silent` because the user did not ask for this write —
-					// surfacing a toast for a revoked credential or a network
-					// blip they never triggered is pure noise.
-					sessionApi
-						.update(
-							sessionId,
-							agentId,
-							{ chat_model_config: firstModel },
-							{ silent: true },
-						)
-						.then(() => refetchSessions())
-						.catch(() => {});
-				}
-			} else {
-				setSelectedModel(null);
-			}
-		}
-	}, [view, groups, sessionId, agentId]);
+		if (!view || selectedModel || !first || catalog.error || catalog.refreshing) return;
+		const key = JSON.stringify([view.session.id, first.credential_id, first.model]);
+		if (attemptedDefault.current === key) return;
+		attemptedDefault.current = key;
+		void patchConfig({ chat_model_config: first }, { silent: true });
+	}, [view, selectedModel, first, catalog.error, catalog.refreshing, patchConfig]);
 
 	/**
 	 * Persist a model change to the session and refetch so the local
@@ -622,7 +561,8 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 	 */
 	const handleLlmChange = async (config: ChatModelConfig | null) => {
 		if (!config) return;
-		await patchConfig({ chat_model_config: config }, () => setSelectedModel(config));
+		if (sessionId) await patchConfig({ chat_model_config: config });
+		else await onStartWithModel?.(config);
 	};
 
 	/**
@@ -633,7 +573,7 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 	const handleParametersChange = async (parameters: Record<string, unknown>) => {
 		if (!selectedModel) return;
 		const updated = { ...selectedModel, parameters };
-		await patchConfig({ chat_model_config: updated }, () => setSelectedModel(updated));
+		await patchConfig({ chat_model_config: updated });
 	};
 
 	return (
@@ -691,11 +631,22 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 										value={selectedModel}
 										onChange={handleLlmChange}
 										onAddCredential={() => setCredentialOpen(true)}
-										disabled={configPending}
+										disabled={configPending || (!view && !onStartWithModel)}
 									/>
 									<ModelParametersPopover
 										selectedModel={selectedModel}
 										modelCard={selectedModelCard}
+										{...(fallback
+											? {
+													selectedFallbackModel: fallback,
+													onFallbackChange: (
+														config: ChatModelConfig | null,
+													) =>
+														patchConfig({
+															fallback_chat_model_config: config,
+														}),
+												}
+											: {})}
 										onChange={handleParametersChange}
 										disabled={configPending}
 									/>
@@ -751,6 +702,48 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 									</DropdownMenu>
 								</div>
 							</div>
+							{!agentId && (
+								<p role="status" className="px-2 text-sm text-muted-foreground">
+									{t('catalog.agentNeeded')}
+								</p>
+							)}
+							{(view || onStartWithModel) &&
+								!catalog.loading &&
+								(catalog.error ||
+									!selectedModelCard ||
+									invalidLevel ||
+									invalidFallback) && (
+									<div
+										role="status"
+										className="flex items-center gap-2 text-sm text-muted-foreground"
+									>
+										{catalog.error ? (
+											<Button
+												variant="ghost"
+												onClick={() => void catalog.refetch()}
+											>
+												{t('catalog.reloadFailed')} {t('catalog.reload')}
+											</Button>
+										) : !first ? (
+											<Button
+												variant="ghost"
+												onClick={() => setCredentialOpen(true)}
+											>
+												{t('catalog.emptyChat')}
+											</Button>
+										) : (
+											t(
+												invalidFallback
+													? 'catalog.invalidFallback'
+													: invalidLevel
+														? 'catalog.invalidLevel'
+														: selectedModel
+															? 'catalog.invalidModel'
+															: 'llm-select.placeholder',
+											)
+										)}
+									</div>
+								)}
 							<div className="flex flex-1 justify-center min-h-0 overflow-hidden relative [--chat-content-w:48rem]">
 								<ChatContent
 									className={'max-w-[var(--chat-content-w)] w-full'}
@@ -765,7 +758,11 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 									queuedCount={queuedCount}
 									queuedItems={queuedItems}
 									queueReorderDisabled={queueReorderDisabled}
-									disabled={selectedModel === null}
+									disabled={
+										!selectedModelCard ||
+										Boolean(invalidLevel || invalidFallback || catalog.error) ||
+										configPending
+									}
 									onSend={send}
 									onUserConfirm={onUserConfirm}
 									onClientExternalToolResult={onClientExternalToolResult}
@@ -776,16 +773,11 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 									onSteerQueued={steerQueued}
 									onMoveQueued={moveQueued}
 									onReorderQueued={reorderQueued}
-									allowedInputTypes={(
-										selectedModelCard?.input_types ?? []
-									).filter(
-										(t) =>
-											/^(image|video|audio|text)\/.+/.test(t) ||
-											t === 'application/pdf' ||
-											t.startsWith('application/vnd.') ||
-											t.startsWith('application/msword') ||
-											t.startsWith('application/vnd.openxmlformats'),
-									)}
+									allowedInputTypes={
+										selectedModelCard?.image_input
+											? ['text/plain', 'image/*']
+											: ['text/plain']
+									}
 									fileProcessor={async (file) => {
 										const filePath = (file as File & { path?: string }).path;
 										if (filePath) {
@@ -892,7 +884,7 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 					</SheetContent>
 				</Sheet>
 			)}
-			<CreateCredentialDialog open={credentialOpen} onOpenChange={setCredentialOpen} />
+			<CredentialDialog open={credentialOpen} onOpenChange={setCredentialOpen} />
 		</>
 	);
 }

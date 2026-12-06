@@ -1,17 +1,14 @@
 import { Eye, EyeOff, Plus, Trash2, Pen } from 'lucide-react';
 import { useState, useEffect, useCallback } from 'react';
 
-import { credentialApi, modelApi } from '@/api';
-import type {
-	CredentialView,
-	CredentialSchema,
-	EmbeddingModelCard,
-	ModelCard,
-	TTSModelCard,
+import {
+	credentialApi,
+	type CatalogModel,
+	type CredentialSchema,
+	type CredentialView,
 } from '@/api';
-import { CreateCredentialDialog } from '@/components/dialog/CreateCredentialDialog';
+import { CredentialDialog } from '@/components/dialog/CredentialDialog';
 import { DeleteDialog } from '@/components/dialog/DeleteDialog';
-import { EditCredentialDialog } from '@/components/dialog/EditCredentialDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
@@ -36,17 +33,8 @@ import {
 	TableHeader,
 	TableRow,
 } from '@/components/ui/table';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useCredentials } from '@/hooks/useCredentials';
 import { useTranslation } from '@/i18n/useI18n';
-import { cn } from '@/lib/utils';
-import { formatNumber } from '@/utils/common.ts';
-
-/** Which model list the detail panel is showing. */
-type ModelTab = 'llm' | 'tts' | 'embedding';
-
-/** A row in the model table — one of the three card shapes. */
-type ModelRow = ModelCard | TTSModelCard | EmbeddingModelCard;
 
 // ─── Masked value ─────────────────────────────────────────────────────────────
 
@@ -82,164 +70,52 @@ function MaskedValue({ credentialId }: { credentialId: string }) {
 
 // ─── Model table ──────────────────────────────────────────────────────────────
 
-/** MIME main-types that stand on their own in the ACCEPTS / OUTPUTS cells. */
-const MODALITIES = new Set(['text', 'image', 'video', 'audio']);
-
-/** Marks a model as reasoning-capable; not a real input modality. */
-const THINKING_TYPE = 'application/x-thinking';
-
-/** Dense-vector output of an embedding model. */
-const EMBEDDING_TYPE = 'application/x-embedding';
-
-/**
- * Collapse a model's MIME list into short modality labels. Anything
- * outside the four media types (PDFs, office documents, …) folds into a
- * single `file` entry so the cell stays one line.
- *
- * @param types - MIME types straight off the model card.
- * @returns De-duplicated labels in encounter order.
- */
-function modalities(types: string[]): string[] {
-	const out = new Set<string>();
-	for (const type of types) {
-		if (type === THINKING_TYPE) continue;
-		if (type === EMBEDDING_TYPE) {
-			out.add('vector');
-			continue;
-		}
-		const main = type.split('/')[0];
-		out.add(MODALITIES.has(main) ? main : 'file');
-	}
-	return [...out];
-}
-
-/** Inline pill sitting next to a model name (reasoning, realtime, status). */
-function ModelTag({ children }: { children: React.ReactNode }) {
-	return (
-		<span className="rounded bg-surface-muted px-1.75 py-0.5 font-mono text-[9px] tracking-[0.06em] uppercase text-text-secondary">
-			{children}
-		</span>
-	);
-}
-
-function HeadCell({ children }: { children: React.ReactNode }) {
-	return (
-		<TableHead className="h-auto bg-muted px-4 py-2.25 font-mono text-[9.5px] font-normal tracking-widest uppercase text-text-tertiary">
-			{children}
-		</TableHead>
-	);
-}
-
-/** Numeric / modality cell — mono, one step darker than the head row. */
-function DataCell({ children, size }: { children: React.ReactNode; size: '11' | '11.5' }) {
-	return (
-		<TableCell
-			className={cn(
-				'px-4 py-2.5 font-mono text-text-secondary',
-				size === '11' ? 'text-[11px]' : 'text-[11.5px]',
-			)}
-		>
-			{children}
-		</TableCell>
-	);
-}
-
-interface ModelTableProps {
-	/** Rows to render; the shape must match `variant`. */
-	models: ModelRow[];
-	/** Drives which numeric columns sit between MODEL and ACCEPTS. */
-	variant: ModelTab;
-}
-
-/**
- * The model list as a table: one row per model, sizes and modalities in
- * their own columns rather than repeated label/value pairs per card.
- *
- * @param models - Rows to render.
- * @param variant - Which column set applies.
- * @returns The bordered table plus its legend.
- */
-function ModelTable({ models, variant }: ModelTableProps) {
+function ModelTable({ models }: { models: CatalogModel[] }) {
 	const { t } = useTranslation();
-	const isChat = variant === 'llm';
-	const isEmbedding = variant === 'embedding';
-
 	return (
-		<div>
-			<div className="overflow-x-auto rounded-[16px] border border-border">
-				<Table className="min-w-[500px]">
-					<TableHeader>
-						<TableRow className="border-border hover:bg-transparent">
-							<HeadCell>{t('credential.table.model')}</HeadCell>
-							{(isChat || isEmbedding) && (
-								<HeadCell>{t('credential.table.context')}</HeadCell>
-							)}
-							{isChat && <HeadCell>{t('credential.table.maxOutput')}</HeadCell>}
-							{isEmbedding && <HeadCell>{t('credential.table.dimensions')}</HeadCell>}
-							<HeadCell>{t('credential.table.accepts')}</HeadCell>
-							<HeadCell>{t('credential.table.outputs')}</HeadCell>
+		<div className="overflow-x-auto rounded-xl border">
+			<Table>
+				<TableHeader className="bg-muted">
+					<TableRow>
+						{[
+							'credential.table.model',
+							'catalog.context',
+							'catalog.output',
+							'credential.table.accepts',
+							'catalog.reasoning',
+						].map((key) => (
+							<TableHead key={key}>{t(key)}</TableHead>
+						))}
+					</TableRow>
+				</TableHeader>
+				<TableBody>
+					{models.map((model) => (
+						<TableRow key={model.id}>
+							<TableCell>
+								<div className="font-medium">{model.label || model.id}</div>
+								{model.label && (
+									<div className="text-xs text-muted-foreground">{model.id}</div>
+								)}
+							</TableCell>
+							<TableCell>
+								{model.context_size?.toLocaleString() ?? t('catalog.unset')}
+							</TableCell>
+							<TableCell>
+								{model.output_size?.toLocaleString() ?? t('catalog.unset')}
+							</TableCell>
+							<TableCell>
+								{model.image_input
+									? [t('catalog.text'), t('catalog.image')].join(' · ')
+									: t('catalog.text')}
+							</TableCell>
+							<TableCell>
+								{model.reasoning_levels?.map((level) => level.key).join(' · ') ??
+									'—'}
+							</TableCell>
 						</TableRow>
-					</TableHeader>
-					<TableBody>
-						{models.map((model) => {
-							const chat = isChat ? (model as ModelCard) : null;
-							const embed = isEmbedding ? (model as EmbeddingModelCard) : null;
-							const tts = variant === 'tts' ? (model as TTSModelCard) : null;
-							const context = chat?.context_size ?? embed?.context_size;
-							return (
-								<TableRow
-									key={chat ? `${chat.model_class}:${chat.name}` : model.name}
-									className="border-border hover:bg-row-hover"
-								>
-									<TableCell className="px-4 py-2.5 text-[12.5px] text-foreground">
-										<span className="flex items-center gap-x-2">
-											<span
-												className="min-w-0 flex-1 truncate"
-												title={model.name}
-											>
-												{model.label || model.name}
-											</span>
-											{model.input_types.includes(THINKING_TYPE) && (
-												<ModelTag>{t('credential.reasoning')}</ModelTag>
-											)}
-											{tts?.realtime && (
-												<ModelTag>{t('credential.realtime')}</ModelTag>
-											)}
-											{model.status !== 'active' && (
-												<ModelTag>{model.status}</ModelTag>
-											)}
-										</span>
-									</TableCell>
-									{(isChat || isEmbedding) && (
-										<DataCell size="11.5">
-											{context ? formatNumber(context) : '—'}
-										</DataCell>
-									)}
-									{isChat && (
-										<DataCell size="11.5">
-											{chat?.output_size
-												? formatNumber(chat.output_size)
-												: '—'}
-										</DataCell>
-									)}
-									{isEmbedding && (
-										<DataCell size="11.5">{embed?.dimensions ?? '—'}</DataCell>
-									)}
-									<DataCell size="11">
-										{modalities(model.input_types).join(' · ') || '—'}
-									</DataCell>
-									<DataCell size="11">
-										{modalities(model.output_types).join(' · ') || '—'}
-									</DataCell>
-								</TableRow>
-							);
-						})}
-					</TableBody>
-				</Table>
-			</div>
-			<p className="mt-2.5 text-[11px] text-muted-foreground">
-				{t('credential.table.legend')}
-			</p>
+					))}
+				</TableBody>
+			</Table>
 		</div>
 	);
 }
@@ -255,44 +131,15 @@ interface DetailPanelProps {
 
 function DetailPanel({ credential, schema, onEdit, onDelete }: DetailPanelProps) {
 	const { t } = useTranslation();
-	const [models, setModels] = useState<ModelCard[]>([]);
-	const [ttsModels, setTtsModels] = useState<TTSModelCard[]>([]);
-	const [embeddingModels, setEmbeddingModels] = useState<EmbeddingModelCard[]>([]);
-	const [modelsLoading, setModelsLoading] = useState(false);
-	const [tab, setTab] = useState<ModelTab>('llm');
-
-	const type = credential.data.type as string | undefined;
-	const shown = tab === 'llm' ? models : tab === 'tts' ? ttsModels : embeddingModels;
-	const total = models.length + ttsModels.length + embeddingModels.length;
-
-	// A credential switch can land on a provider with no TTS models at
-	// all, which would leave the tab pointing at an empty list.
-	useEffect(() => setTab('llm'), [credential.id]);
-
-	useEffect(() => {
-		if (!type) return;
-		setModelsLoading(true);
-		Promise.all([
-			modelApi
-				.list(type)
-				.then((res) => res.models)
-				.catch(() => [] as ModelCard[]),
-		])
-			.then(([chatModels]) => {
-				setModels(chatModels);
-				setTtsModels([]);
-				setEmbeddingModels([]);
-			})
-			.finally(() => setModelsLoading(false));
-	}, [credential.id, type]);
-
+	const models = credential.data.models;
+	const type = credential.data.type as string;
 	// Fields to display: use schema properties order, skip id/type/const fields
 	const displayFields = schema
 		? Object.entries(schema.properties).filter(
 				([key, prop]) => key !== 'id' && key !== 'type' && prop.const === undefined,
 			)
 		: Object.entries(credential.data)
-				.filter(([key]) => key !== 'id' && key !== 'type')
+				.filter(([key]) => key !== 'id' && key !== 'type' && key !== 'models')
 				.map(
 					([key]) =>
 						[key, { title: key, writeOnly: false }] as [
@@ -323,6 +170,7 @@ function DetailPanel({ credential, schema, onEdit, onDelete }: DetailPanelProps)
 						size="icon-sm"
 						variant="ghost"
 						className="text-text-tertiary hover:text-foreground"
+						aria-label={t('common.edit')}
 						onClick={onEdit}
 						disabled={!credential.editable}
 						tooltip={credential.editable ? undefined : t('common.readOnlyTooltip')}
@@ -333,6 +181,7 @@ function DetailPanel({ credential, schema, onEdit, onDelete }: DetailPanelProps)
 						size="icon-sm"
 						variant="ghost"
 						className="text-text-tertiary hover:bg-destructive/8 hover:text-destructive"
+						aria-label={t('common.delete')}
 						onClick={onDelete}
 						disabled={!credential.editable}
 						tooltip={credential.editable ? undefined : t('common.readOnlyTooltip')}
@@ -367,7 +216,7 @@ function DetailPanel({ credential, schema, onEdit, onDelete }: DetailPanelProps)
 									{label}
 								</span>
 								{isSecret ? (
-									<MaskedValue credentialId={credential.id} />
+									<MaskedValue key={credential.id} credentialId={credential.id} />
 								) : (
 									<span className="text-sm text-foreground break-all">
 										{strVal}
@@ -379,81 +228,28 @@ function DetailPanel({ credential, schema, onEdit, onDelete }: DetailPanelProps)
 				</div>
 
 				{/* Available Models */}
-				<Tabs
-					value={tab}
-					onValueChange={(v) => setTab(v as ModelTab)}
-					className="gap-0 px-[18px] pb-6"
-				>
-					<div className="mt-[30px] mb-3 flex items-center justify-between">
-						<span className="flex items-center gap-x-2 text-[13.5px] font-medium text-foreground">
-							{t('credential.availableModels')}
-							<span className="font-mono text-[11px] text-text-data">{total}</span>
-						</span>
-						{/* Only worth a switch when there is a second list to switch to. */}
-						{(ttsModels.length > 0 || embeddingModels.length > 0) && (
-							<TabsList className="bg-surface-muted">
-								{/* Only the shadow is overridden here; the stock one
-							    is shadow-sm. */}
-								<TabsTrigger
-									value="llm"
-									className="px-2.5 text-[11.5px] text-muted-foreground group-data-[variant=default]/tabs-list:data-active:shadow-tab!"
-								>
-									{t('common.llm')}
-									<span className="font-mono text-[10px] text-text-data">
-										{models.length}
-									</span>
-								</TabsTrigger>
-								{ttsModels.length > 0 && (
-									<TabsTrigger
-										value="tts"
-										className="px-2.5 text-[11.5px] text-muted-foreground group-data-[variant=default]/tabs-list:data-active:shadow-tab!"
-									>
-										{t('common.tts')}
-										<span className="font-mono text-[10px] text-text-data">
-											{ttsModels.length}
-										</span>
-									</TabsTrigger>
-								)}
-								{embeddingModels.length > 0 && (
-									<TabsTrigger
-										value="embedding"
-										className="px-2.5 text-[11.5px] text-muted-foreground group-data-[variant=default]/tabs-list:data-active:shadow-tab!"
-									>
-										{t('common.embedding')}
-										<span className="font-mono text-[10px] text-text-data">
-											{embeddingModels.length}
-										</span>
-									</TabsTrigger>
-								)}
-							</TabsList>
-						)}
-					</div>
-
-					{modelsLoading ? (
-						<Skeleton className="h-40 rounded-[16px]" />
-					) : shown.length === 0 ? (
-						<Empty className="border-none py-6">
+				<section className="px-[18px] pb-6">
+					<h2 className="mb-3 mt-7 flex items-center gap-2 text-sm font-medium">
+						{t('catalog.title')}{' '}
+						<span className="font-mono text-xs text-text-data">{models.length}</span>
+					</h2>
+					{models.length ? (
+						<ModelTable models={models} />
+					) : (
+						<Empty className="py-6">
 							<EmptyHeader>
 								<EmptyTitle>{t('credential.noModels')}</EmptyTitle>
-								<EmptyDescription>
-									{t('credential.noModelsDescription')}
-								</EmptyDescription>
+								<EmptyDescription>{t('catalog.empty')}</EmptyDescription>
 							</EmptyHeader>
+							{credential.editable && (
+								<Button variant="outline" size="sm" onClick={onEdit}>
+									<Plus />
+									{t('catalog.configure')}
+								</Button>
+							)}
 						</Empty>
-					) : (
-						<>
-							<TabsContent value="llm">
-								<ModelTable models={models} variant="llm" />
-							</TabsContent>
-							<TabsContent value="tts">
-								<ModelTable models={ttsModels} variant="tts" />
-							</TabsContent>
-							<TabsContent value="embedding">
-								<ModelTable models={embeddingModels} variant="embedding" />
-							</TabsContent>
-						</>
 					)}
-				</Tabs>
+				</section>
 			</div>
 		</div>
 	);
@@ -463,11 +259,10 @@ function DetailPanel({ credential, schema, onEdit, onDelete }: DetailPanelProps)
 
 export const CredentialPage = () => {
 	const { t } = useTranslation();
-	const { credentials, loading, remove, refetch } = useCredentials();
+	const { credentials, loading, error, remove, refetch } = useCredentials();
 	const [schemas, setSchemas] = useState<CredentialSchema[]>([]);
 	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const [createOpen, setCreateOpen] = useState(false);
-	const [createDefaultType, setCreateDefaultType] = useState<string | undefined>();
 	const [editOpen, setEditOpen] = useState(false);
 	const [deleteOpen, setDeleteOpen] = useState(false);
 
@@ -507,11 +302,6 @@ export const CredentialPage = () => {
 	const configuredGroups = groupedByType.filter((g) => g.records.length > 0);
 	const totalConfigured = configuredGroups.reduce((n, g) => n + g.records.length, 0);
 
-	const handleOpenCreate = useCallback((type?: string) => {
-		setCreateDefaultType(type);
-		setCreateOpen(true);
-	}, []);
-
 	const handleDelete = useCallback(async () => {
 		if (!selectedCredential) return;
 		await remove(selectedCredential.id);
@@ -535,6 +325,13 @@ export const CredentialPage = () => {
 							{Array.from({ length: 3 }).map((_, i) => (
 								<Skeleton key={i} className="h-8 rounded" />
 							))}
+						</div>
+					) : error ? (
+						<div className="grid gap-2 p-4" role="alert">
+							{t('catalog.reloadFailed')}
+							<Button variant="outline" size="sm" onClick={() => void refetch()}>
+								{t('catalog.reload')}
+							</Button>
 						</div>
 					) : groupedByType.length === 0 ? (
 						<Empty className="border-none py-8">
@@ -611,7 +408,7 @@ export const CredentialPage = () => {
 										{groupedByType.map(({ type, title }) => (
 											<SidebarMenuItem key={type}>
 												<SidebarMenuButton
-													onClick={() => handleOpenCreate(type)}
+													onClick={() => setCreateOpen(true)}
 												>
 													<Plus />
 													<span className="min-w-0 flex-1 truncate">
@@ -652,19 +449,21 @@ export const CredentialPage = () => {
 			</main>
 
 			{/* Dialogs */}
-			<CreateCredentialDialog
+			<CredentialDialog
 				open={createOpen}
 				onOpenChange={setCreateOpen}
-				defaultType={createDefaultType}
-				onCreated={() => refetch()}
+				onChange={(id) => {
+					setSelectedId(id);
+					void refetch();
+				}}
 			/>
 			{selectedCredential && (
 				<>
-					<EditCredentialDialog
+					<CredentialDialog
 						open={editOpen}
 						onOpenChange={setEditOpen}
 						credential={selectedCredential}
-						onUpdated={() => refetch()}
+						onChange={() => void refetch()}
 					/>
 					<DeleteDialog
 						open={deleteOpen}

@@ -292,3 +292,124 @@ def test_updated_rules_apply_to_existing_session(app_ctx, fake_responses) -> Non
     latest = model_input_text(fake_responses.requests[-1])
     assert "更新后的规则" in latest
     assert "初始规则全文" not in latest
+
+
+def test_catalog_routes_same_model_to_selected_gateway_and_applies_limits(
+    app_ctx, make_user, fake_responses, monkeypatch
+) -> None:
+    import time
+
+    from app.core.agent_cls import ConsoleAgent
+    from tests.support.fake_responses import FakeResponsesServer
+
+    make_user("user", PASSWORD)
+    client = app_ctx.client
+    assert login(client, "user", PASSWORD).status_code == 200
+    agent = create_agent(client)
+    windows = []
+    original_init = ConsoleAgent.__init__
+
+    def capture_window(self, *, model, **kwargs):
+        windows.append(model.context_size)
+        original_init(self, model=model, **kwargs)
+
+    monkeypatch.setattr(ConsoleAgent, "__init__", capture_window)
+    model_id = "gpt-4o"
+    row = {
+        "id": model_id,
+        "context_size": 250000,
+        "output_size": 1234,
+        "image_input": True,
+        "reasoning_levels": [
+            {"key": "high", "api_value": "deep"},
+            {"key": "off", "api_value": "none"},
+        ],
+    }
+    primary = create_credential(client, fake_responses.base_url, models=[row])
+    config = {
+        "type": "openai_credential",
+        "credential_id": primary,
+        "model": model_id,
+        "model_class": "openai_response",
+        "parameters": {"level": "high", "max_tokens": 5000},
+    }
+    session = create_session(client, agent, primary, extra={"chat_model_config": config})
+    path = f"/api/as/sessions/{session}"
+    params = {"agent_id": agent}
+    image = {
+        "type": "data",
+        "source": {"type": "base64", "media_type": "image/png", "data": "aGVsbG8="},
+    }
+    assert (
+        client.post(
+            "/api/as/chat/",
+            json={
+                "agent_id": agent,
+                "session_id": session,
+                "input": {
+                    "name": "user",
+                    "role": "user",
+                    "content": [{"type": "text", "text": "图片"}, image],
+                },
+            },
+        ).status_code
+        == 200
+    )
+    deadline = time.monotonic() + 5
+    while not fake_responses.requests and time.monotonic() < deadline:
+        time.sleep(0.05)
+    wait_session_status(client, agent, session, "idle")
+    request = fake_responses.requests[-1]
+    assert windows[-1] == row["context_size"]
+    assert request["model"] == model_id
+    assert request["reasoning"]["effort"] == "deep"
+    assert request["max_output_tokens"] == 1234
+    assert '"input_image"' in json.dumps(request["input"])
+
+    with FakeResponsesServer() as other:
+        second = create_credential(
+            client,
+            other.base_url,
+            models=[{**row, "image_input": False, "context_size": 150000, "output_size": 888}],
+        )
+        config.update(credential_id=second, parameters={"level": "off", "max_tokens": 500})
+        assert (
+            client.patch(path, params=params, json={"chat_model_config": config}).status_code == 200
+        )
+        send_and_wait(client, agent, session)
+        request = other.requests[-1]
+        assert windows[-1] == 150000
+        assert request["model"] == model_id
+        assert request["reasoning"]["effort"] == "none"
+        assert request["max_output_tokens"] == 500
+        assert '"input_image"' not in json.dumps(request["input"])
+        config["parameters"] = {}
+        assert (
+            client.patch(path, params=params, json={"chat_model_config": config}).status_code == 200
+        )
+        send_and_wait(client, agent, session)
+        assert "reasoning" not in other.requests[-1]
+        assert other.requests[-1]["max_output_tokens"] == 888
+        config["parameters"] = {"level": "high"}
+        assert (
+            client.patch(path, params=params, json={"chat_model_config": config}).status_code == 200
+        )
+
+        def replace_catalog(models: list[dict]) -> None:
+            credentials = client.get("/api/credentials").json()["credentials"]
+            version = next(c["updated_at"] for c in credentials if c["id"] == second)
+            response = client.patch(
+                f"/api/credentials/{second}",
+                json={"models": models, "expected_updated_at": version},
+            )
+            assert response.status_code == 200
+
+        replace_catalog([{**row, "reasoning_levels": [{"key": "high", "api_value": "revised"}]}])
+        send_and_wait(client, agent, session)
+        assert other.requests[-1]["reasoning"]["effort"] == "revised"
+        replace_catalog([{**row, "reasoning_levels": None}])
+        send_and_wait(client, agent, session)
+        replace_catalog([])
+        send_and_wait(client, agent, session)
+        assert len(other.requests) == 3
+        assert len(fake_responses.requests) == 1

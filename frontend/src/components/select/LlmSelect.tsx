@@ -1,5 +1,4 @@
 import { ChevronDown, PlusCircle, Ban } from 'lucide-react';
-import { useState } from 'react';
 
 import type { ChatModelConfig } from '@/api';
 import { Button } from '@/components/ui/button';
@@ -9,15 +8,10 @@ import {
 	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuLabel,
-	DropdownMenuPortal,
 	DropdownMenuSeparator,
-	DropdownMenuSub,
-	DropdownMenuSubContent,
-	DropdownMenuSubTrigger,
 	DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Input } from '@/components/ui/input';
-import { useAvailableModels } from '@/hooks/useAvailableModels';
+import { modelConfig, lookupModel, useAvailableModels } from '@/hooks/useAvailableModels';
 import { useTranslation } from '@/i18n/useI18n.ts';
 import { cn } from '@/lib/utils';
 import { credentialLabel } from '@/utils/common';
@@ -51,74 +45,16 @@ export function LlmSelect({
 	className,
 	...props
 }: Props) {
-	const { groups, loading } = useAvailableModels();
+	const { credentials, loading, error, refetch } = useAvailableModels();
 	const { t } = useTranslation();
-	const [customModel, setCustomModel] = useState('');
-	const [open, setOpen] = useState(false);
-	// Credentials whose model list failed to load come back with an empty
-	// `models` array; drop them so they don't render empty submenus
-	const groupEntries = Object.entries(groups)
-		.map(([type, items]) => [type, items.filter((i) => i.models.length > 0)] as const)
-		.filter(([, usable]) => usable.length > 0);
-	const hasOptions = groupEntries.length > 0;
-
-	// A hand-typed model name goes to the credential of the current
-	// selection, or the first usable one when nothing is selected yet.
-	const applyCustomModel = () => {
-		const model = customModel.trim();
-		if (!model) return;
-		const candidates = groupEntries.flatMap(([type, items]) =>
-			items.map((item) => ({ type, credentialId: item.credential.id })),
-		);
-		const target =
-			candidates.find((item) => item.credentialId === value?.credential_id) ?? candidates[0];
-		if (!target) return;
-		onChange?.({
-			type: target.type,
-			credential_id: target.credentialId,
-			model,
-			model_class: 'openai_response',
-			parameters: {},
-		});
-		setCustomModel('');
-		setOpen(false);
-	};
-
-	const handleSelect = (
-		type: string,
-		credentialId: string,
-		model: string,
-		modelClass: string,
-	) => {
-		onChange?.({
-			type,
-			credential_id: credentialId,
-			model,
-			model_class: modelClass,
-			parameters: {},
-		});
-	};
-
-	const displayLabel = (() => {
-		if (!value?.model) {
-			return loading ? t('llm-select.loading') : (placeholder ?? t('llm-select.placeholder'));
-		}
-		const items = groups[value.type];
-		if (items) {
-			for (const { models } of items) {
-				const card = models.find(
-					(m) =>
-						m.name === value.model &&
-						(!value.model_class || m.model_class === value.model_class),
-				);
-				if (card) return card.label;
-			}
-		}
-		return value.model;
-	})();
-
+	const card = lookupModel(credentials, value);
+	const displayLabel =
+		card?.label ||
+		value?.model ||
+		(loading ? t('llm-select.loading') : (placeholder ?? t('llm-select.placeholder')));
+	const groups = credentials.filter((c) => c.data.models.length);
 	return (
-		<DropdownMenu open={open} onOpenChange={setOpen}>
+		<DropdownMenu>
 			<DropdownMenuTrigger asChild>
 				<Button
 					variant="outline"
@@ -131,95 +67,28 @@ export function LlmSelect({
 				</Button>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="start" className="min-w-48 max-h-72 overflow-y-auto">
-				{!loading && !hasOptions ? (
-					<div className="px-2 py-3 text-center text-sm text-muted-foreground">
-						<p className="font-medium">{t('llm-select.empty.title')}</p>
-						<p className="text-xs mt-1">{t('llm-select.empty.description')}</p>
-					</div>
+				{error ? (
+					<DropdownMenuItem onSelect={() => void refetch()}>
+						{t('catalog.reloadFailed')} {t('catalog.reload')}
+					</DropdownMenuItem>
+				) : loading ? (
+					<DropdownMenuLabel>{t('llm-select.loading')}</DropdownMenuLabel>
+				) : groups.length === 0 ? (
+					<DropdownMenuLabel>{t('catalog.emptyChat')}</DropdownMenuLabel>
 				) : (
-					groupEntries.map(([type, usable], idx) => {
-						const isSingle = usable.length === 1;
-						return (
-							<DropdownMenuGroup key={type}>
-								{idx > 0 && <DropdownMenuSeparator />}
-								<DropdownMenuLabel>
-									{type.replace(/_credential$/, '')}
-								</DropdownMenuLabel>
-								{isSingle
-									? usable[0].models
-											.filter((m) => m.model_class === 'openai_response')
-											.map((m) => (
-												<DropdownMenuItem
-													key={`${m.model_class}:${m.name}`}
-													onSelect={() =>
-														handleSelect(
-															type,
-															usable[0].credential.id,
-															m.name,
-															m.model_class,
-														)
-													}
-												>
-													{m.label}
-												</DropdownMenuItem>
-											))
-									: usable.map(({ credential, models }) => (
-											<DropdownMenuSub key={credential.id}>
-												<DropdownMenuSubTrigger>
-													{credentialLabel(credential)}
-												</DropdownMenuSubTrigger>
-												<DropdownMenuPortal>
-													<DropdownMenuSubContent className="max-h-60 overflow-y-auto">
-														{models
-															.filter(
-																(m) =>
-																	m.model_class ===
-																	'openai_response',
-															)
-															.map((m) => (
-																<DropdownMenuItem
-																	key={`${m.model_class}:${m.name}`}
-																	onSelect={() =>
-																		handleSelect(
-																			type,
-																			credential.id,
-																			m.name,
-																			m.model_class,
-																		)
-																	}
-																>
-																	{m.label}
-																</DropdownMenuItem>
-															))}
-													</DropdownMenuSubContent>
-												</DropdownMenuPortal>
-											</DropdownMenuSub>
-										))}
-							</DropdownMenuGroup>
-						);
-					})
-				)}
-
-				{hasOptions && (
-					// Keystrokes must not reach the menu's type-ahead.
-					<form
-						className="flex items-center gap-x-1 px-2 py-2"
-						onKeyDown={(e) => e.stopPropagation()}
-						onSubmit={(e) => {
-							e.preventDefault();
-							applyCustomModel();
-						}}
-					>
-						<Input
-							value={customModel}
-							aria-label={t('llm-select.customModel')}
-							placeholder={t('llm-select.customModel')}
-							onChange={(e) => setCustomModel(e.target.value)}
-						/>
-						<Button type="submit" size="sm" disabled={!customModel.trim()}>
-							{t('llm-select.useCustomModel')}
-						</Button>
-					</form>
+					groups.map((credential) => (
+						<DropdownMenuGroup key={credential.id}>
+							<DropdownMenuLabel>{credentialLabel(credential)}</DropdownMenuLabel>
+							{credential.data.models.map((model) => (
+								<DropdownMenuItem
+									key={model.id}
+									onSelect={() => onChange?.(modelConfig(credential, model))}
+								>
+									{model.label || model.id}
+								</DropdownMenuItem>
+							))}
+						</DropdownMenuGroup>
+					))
 				)}
 				<DropdownMenuSeparator />
 				{allowClear && (

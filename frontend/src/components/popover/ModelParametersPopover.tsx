@@ -1,9 +1,10 @@
 import { Check, ChevronDown, SlidersHorizontal } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type {
 	ASRModelCard,
 	ASRModelConfig,
+	CatalogModel,
 	ChatModelConfig,
 	CredentialView,
 	ModelCard,
@@ -40,7 +41,7 @@ import {
 	findASRModelCard,
 	useAvailableASRModels,
 } from '@/hooks/useAvailableASRModels';
-import { useAvailableModels } from '@/hooks/useAvailableModels';
+import { lookupModel, modelConfig, useAvailableModels } from '@/hooks/useAvailableModels';
 import { useAvailableTTSModels } from '@/hooks/useAvailableTTSModels';
 import { useVoiceEngines } from '@/hooks/useVoiceEngines';
 import { useVoiceProfiles } from '@/hooks/useVoiceProfiles';
@@ -213,7 +214,8 @@ function EnumField({
 	value,
 	onChange,
 	excludedValues = [],
-}: FieldProps & { excludedValues?: unknown[] }) {
+	defaultLabel,
+}: FieldProps & { excludedValues?: unknown[]; defaultLabel?: string }) {
 	const enumValues = (resolveType(prop).enumValues ?? []).filter(
 		(option) => !excludedValues.includes(option),
 	);
@@ -233,7 +235,7 @@ function EnumField({
 						variant="outline"
 						className="min-w-0 w-full justify-between gap-1"
 					>
-						<span className="truncate">{displayValue}</span>
+						<span className="truncate">{displayValue || defaultLabel}</span>
 						<ChevronDown className="size-3.5 opacity-50 shrink-0" />
 					</Button>
 				</DropdownMenuTrigger>
@@ -243,6 +245,9 @@ function EnumField({
 					onPointerDown={(e) => e.stopPropagation()}
 				>
 					<DropdownMenuRadioGroup value={displayValue} onValueChange={(v) => onChange(v)}>
+						{defaultLabel && (
+							<DropdownMenuRadioItem value="">{defaultLabel}</DropdownMenuRadioItem>
+						)}
 						{enumValues.map((opt) => (
 							<DropdownMenuRadioItem key={String(opt)} value={String(opt)}>
 								{String(opt)}
@@ -255,9 +260,19 @@ function EnumField({
 	);
 }
 
-function NumberField({ id, label, required, prop, value, onChange }: FieldProps) {
+function NumberField({
+	id,
+	label,
+	required,
+	prop,
+	value,
+	onChange,
+	commitOnBlur = false,
+}: FieldProps & { commitOnBlur?: boolean }) {
 	const { type: effectiveType } = resolveType(prop);
-
+	const saved = value == null ? '' : String(value);
+	const [draft, setDraft] = useState(saved);
+	useEffect(() => setDraft(saved), [saved]);
 	return (
 		<>
 			<Label htmlFor={id} className="min-w-0 whitespace-normal leading-tight">
@@ -267,16 +282,28 @@ function NumberField({ id, label, required, prop, value, onChange }: FieldProps)
 			<Input
 				id={id}
 				type="number"
-				value={value !== undefined ? String(value) : ''}
+				value={commitOnBlur ? draft : saved}
 				placeholder={prop.default != null ? String(prop.default) : undefined}
 				min={prop.minimum}
 				max={prop.maximum}
 				step={effectiveType === 'number' ? 'any' : undefined}
 				onChange={(e) => {
 					const raw = e.target.value;
-					onChange(raw === '' ? undefined : Number(raw));
+					if (commitOnBlur) setDraft(raw);
+					else onChange(raw === '' ? undefined : Number(raw));
 				}}
 				onBlur={(e) => {
+					if (commitOnBlur) {
+						if (!e.target.validity.valid) {
+							setDraft(saved);
+							return;
+						}
+						if (draft !== saved) {
+							setDraft(saved);
+							onChange(draft === '' ? undefined : Number(draft));
+						}
+						return;
+					}
 					if (e.target.value === '') return;
 					let num = Number(e.target.value);
 					if (prop.minimum !== undefined && num < prop.minimum) num = prop.minimum;
@@ -977,7 +1004,7 @@ interface Props {
 	/** Currently selected primary model — used to read the parameter schema. */
 	selectedModel: ChatModelConfig | RealtimeModelConfig | null;
 	/** Model card describing the primary model's parameter schema. */
-	modelCard: ModelCard | RealtimeModelCard | null;
+	modelCard: CatalogModel | ModelCard | RealtimeModelCard | null;
 	/** Called when the user edits the primary model's parameters. */
 	onChange: (parameters: Record<string, unknown>) => void;
 	/** Currently selected fallback model. `null` means no fallback configured. `undefined` hides the section. */
@@ -1036,10 +1063,32 @@ export function ModelParametersPopover({
 }: Props) {
 	const [values, setValues] = useState<Record<string, unknown>>({});
 	const { t } = useTranslation();
-	const { groups } = useAvailableModels();
+	const { credentials } = useAvailableModels();
 	const { groups: asrGroups } = useAvailableASRModels(onASRChange !== undefined);
 
-	const schema = modelCard?.parameter_schema as ParameterSchema | undefined;
+	const catalog = modelCard && 'reasoning_levels' in modelCard ? modelCard : null;
+	const catalogProperties: Record<string, ParameterProperty> = {};
+	if (catalog) {
+		if (catalog.reasoning_levels || selectedModel?.parameters?.level != null) {
+			catalogProperties.level = {
+				type: 'string',
+				title: t('catalog.reasoning'),
+				enum: catalog.reasoning_levels?.map((level) => level.key) ?? [],
+			};
+		}
+		catalogProperties.temperature = {
+			type: 'number',
+			title: t('catalog.temperature'),
+			minimum: 0,
+			maximum: 2,
+		};
+		catalogProperties.max_tokens = { type: 'integer', title: t('catalog.output'), minimum: 1 };
+	}
+	const schema: ParameterSchema | undefined = catalog
+		? { properties: catalogProperties }
+		: modelCard && 'parameter_schema' in modelCard
+			? (modelCard.parameter_schema as ParameterSchema)
+			: undefined;
 	const properties = schema?.properties ?? {};
 	const required = schema?.required ?? [];
 	const entries = Object.entries(properties).filter(
@@ -1050,47 +1099,24 @@ export function ModelParametersPopover({
 		setValues(selectedModel?.parameters ?? {});
 	}, [selectedModel]);
 
-	const handleChange = useCallback(
-		(key: string, value: unknown) => {
-			const next = { ...values, [key]: value };
-			if (value === '' || value === undefined) {
-				delete next[key];
+	const handleChange = (key: string, value: unknown) => {
+		const next = { ...(catalog ? selectedModel?.parameters : values), [key]: value };
+		if (value === '' || value === undefined) {
+			delete next[key];
+		}
+		const properties = schema?.properties ?? {};
+		const resets = properties[key]?.['x-reset-hidden-on-change'] ?? {};
+		for (const [target, resetValue] of Object.entries(resets)) {
+			if (!Object.hasOwn(properties, target)) {
+				next[target] = resetValue;
 			}
-			const properties = schema?.properties ?? {};
-			const resets = properties[key]?.['x-reset-hidden-on-change'] ?? {};
-			for (const [target, resetValue] of Object.entries(resets)) {
-				if (!Object.hasOwn(properties, target)) {
-					next[target] = resetValue;
-				}
-			}
-			setValues(next);
-			onChange(next);
-		},
-		[values, onChange, schema],
-	);
-
-	const handleSelectFallback = (
-		type: string,
-		credentialId: string,
-		model: string,
-		modelClass: string,
-	) => {
-		onFallbackChange?.({
-			type,
-			credential_id: credentialId,
-			model,
-			model_class: modelClass,
-			parameters: {},
-		});
+		}
+		if (!catalog) setValues(next);
+		onChange(next);
 	};
 
 	const disabled = locked || !selectedModel;
-	// Credentials whose model list failed to load come back with an empty
-	// `models` array; drop them so they don't render empty submenus
-	const fallbackGroups = Object.entries(groups)
-		.map(([type, items]) => [type, items.filter((i) => i.models.length > 0)] as const)
-		.filter(([, usable]) => usable.length > 0);
-	const hasFallbackOptions = fallbackGroups.length > 0;
+	const fallbackCredentials = credentials.filter((c) => c.data.models.length);
 	const parametersOnly = onFallbackChange === undefined && onTTSChange === undefined;
 	const parameterEditor = (
 		<>
@@ -1101,7 +1127,8 @@ export function ModelParametersPopover({
 			{entries.length === 0 ? (
 				<p className="text-muted-foreground text-xs">{t('model-parameters.empty')}</p>
 			) : (
-				<div
+				<fieldset
+					disabled={locked}
 					className="grid grid-cols-[minmax(0,1fr)_minmax(7.5rem,10rem)] items-center gap-x-3 gap-y-3"
 					onPointerDown={(e) => e.stopPropagation()}
 					onKeyDown={(e) => e.stopPropagation()}
@@ -1115,7 +1142,7 @@ export function ModelParametersPopover({
 							label,
 							required: isRequired,
 							prop,
-							value: values[key],
+							value: catalog ? selectedModel?.parameters?.[key] : values[key],
 							onChange: (v) => handleChange(key, v),
 						};
 
@@ -1126,11 +1153,16 @@ export function ModelParametersPopover({
 							field = (
 								<EnumField
 									{...fieldProps}
+									defaultLabel={
+										catalog && key === 'level'
+											? t('catalog.providerDefault')
+											: undefined
+									}
 									excludedValues={excludedEnumValues?.[key]}
 								/>
 							);
 						} else if (effectiveType === 'number' || effectiveType === 'integer') {
-							field = <NumberField {...fieldProps} />;
+							field = <NumberField {...fieldProps} commitOnBlur={Boolean(catalog)} />;
 						} else {
 							field = <StringField {...fieldProps} />;
 						}
@@ -1148,21 +1180,11 @@ export function ModelParametersPopover({
 							</Tooltip>
 						);
 					})}
-				</div>
+				</fieldset>
 			)}
 		</>
 	);
-	// Legacy configs use the first matching implementation, as the backend does.
-	const selectedFallbackCard = selectedFallbackModel
-		? groups[selectedFallbackModel.type]
-				?.find(({ credential }) => credential.id === selectedFallbackModel.credential_id)
-				?.models.find(
-					(m) =>
-						m.name === selectedFallbackModel.model &&
-						(!selectedFallbackModel.model_class ||
-							m.model_class === selectedFallbackModel.model_class),
-				)
-		: undefined;
+	const selectedFallbackCard = lookupModel(credentials, selectedFallbackModel);
 
 	return (
 		<DropdownMenu>
@@ -1200,89 +1222,30 @@ export function ModelParametersPopover({
 							</span>
 						</DropdownMenuSubTrigger>
 						<DropdownMenuSubContent className="max-h-72 overflow-y-auto">
-							{!hasFallbackOptions ? (
-								<div className="px-2 py-3 text-center text-sm text-muted-foreground">
-									<p>{t('llm-select.empty.title')}</p>
-								</div>
-							) : (
-								fallbackGroups.map(([type, usable], idx) => {
-									const isSingle = usable.length === 1;
-
-									const renderFallbackItems = (
-										credential: CredentialView,
-										models: ModelCard[],
-									) =>
-										models.map((m) => {
-											const isSelected =
+							{fallbackCredentials.map((credential) => (
+								<DropdownMenuGroup key={credential.id}>
+									<DropdownMenuLabel>
+										{credentialLabel(credential)}
+									</DropdownMenuLabel>
+									{credential.data.models.map((model) => (
+										<DropdownMenuCheckboxItem
+											key={model.id}
+											checked={
 												selectedFallbackModel?.credential_id ===
-													credential.id && m === selectedFallbackCard;
-											return (
-												<DropdownMenuCheckboxItem
-													key={`${credential.id}-${m.model_class}:${m.name}`}
-													checked={isSelected}
-													onCheckedChange={(checked) => {
-														if (checked) {
-															handleSelectFallback(
-																type,
-																credential.id,
-																m.name,
-																m.model_class,
-															);
-														} else {
-															onFallbackChange(null);
-														}
-													}}
-												>
-													{m.label}
-												</DropdownMenuCheckboxItem>
-											);
-										});
-
-									return (
-										<DropdownMenuGroup key={type}>
-											{idx > 0 && <DropdownMenuSeparator />}
-											<DropdownMenuLabel>
-												{type.replace(/_credential$/, '')}
-											</DropdownMenuLabel>
-											{isSingle
-												? renderFallbackItems(
-														usable[0].credential,
-														usable[0].models,
-													)
-												: usable.map(({ credential, models }) => {
-														const hasSelected =
-															selectedFallbackModel?.credential_id ===
-																credential.id &&
-															models.some(
-																(m) => m === selectedFallbackCard,
-															);
-														return (
-															<DropdownMenuSub key={credential.id}>
-																<DropdownMenuSubTrigger>
-																	<Check
-																		className={cn(
-																			'size-4 mr-1.5 shrink-0',
-																			!hasSelected &&
-																				'invisible',
-																		)}
-																	/>
-																	{credentialLabel(credential)}
-																</DropdownMenuSubTrigger>
-																<DropdownMenuPortal>
-																	<DropdownMenuSubContent className="max-h-60 overflow-y-auto">
-																		{renderFallbackItems(
-																			credential,
-																			models,
-																		)}
-																	</DropdownMenuSubContent>
-																</DropdownMenuPortal>
-															</DropdownMenuSub>
-														);
-													})}
-										</DropdownMenuGroup>
-									);
-								})
-							)}
+													credential.id &&
+												selectedFallbackCard?.id === model.id
+											}
+											onCheckedChange={(checked) =>
+												onFallbackChange(
+													checked ? modelConfig(credential, model) : null,
+												)
+											}
+										>
+											{model.label || model.id}
+										</DropdownMenuCheckboxItem>
+									))}
+								</DropdownMenuGroup>
+							))}
 							<DropdownMenuSeparator />
 							<DropdownMenuCheckboxItem
 								checked={!selectedFallbackModel}

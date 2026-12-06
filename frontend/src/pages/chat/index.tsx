@@ -13,11 +13,12 @@ import {
 	Trash2,
 	Users,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { toast } from 'sonner';
 
 import { ChatViewport } from './ChatViewport';
-import type { SessionRecord, SessionSourceKind } from '@/api';
+import type { ChatModelConfig, SessionRecord, SessionSourceKind } from '@/api';
 import { AgentDialog } from '@/components/dialog/AgentDialog';
 import { DeleteDialog } from '@/components/dialog/DeleteDialog';
 import { EditAgentDialog } from '@/components/dialog/EditAgentDialog';
@@ -54,6 +55,12 @@ import {
 } from '@/components/ui/sidebar';
 import { AudioProvider } from '@/context/AudioContext';
 import { useAgents } from '@/hooks/useAgents';
+import {
+	firstModel,
+	hasValidLevel,
+	lookupModel,
+	useAvailableModels,
+} from '@/hooks/useAvailableModels';
 import { useSessions } from '@/hooks/useSessions';
 import { useTranslation } from '@/i18n/useI18n.ts';
 import { clearClientExternalToolSelection } from '@/lib/client-external-tool-store';
@@ -123,6 +130,8 @@ const ChatPageInner = () => {
 	const { agents, refetch: refetchAgents, remove: removeAgent } = useAgents();
 	const {
 		sessions,
+		loading: sessionsLoading,
+		error: sessionsError,
 		refetch: refetchSessions,
 		create: createSession,
 		update: updateSession,
@@ -137,6 +146,9 @@ const ChatPageInner = () => {
 	const [deleteSessionOpen, setDeleteSessionOpen] = useState(false);
 	const [sessionToDelete, setSessionToDelete] = useState<SessionRecord | null>(null);
 
+	const [creatingSession, setCreatingSession] = useState(false);
+	const creationPending = useRef(false);
+	const catalog = useAvailableModels();
 	const selectedAgent = agents.find((a) => a.id === urlAgentId) ?? null;
 	const currentView = sessions.find((v) => v.session.id === urlSessionId) ?? null;
 	// Show a per-origin icon only when sessions actually mix sources —
@@ -205,22 +217,42 @@ const ChatPageInner = () => {
 	 * whatever ChatViewport's auto-pick happens to land on. Navigates
 	 * to the freshly created session.
 	 */
-	const handleCreateSession = async () => {
-		if (!urlAgentId) return;
-		const seedConfig = currentView?.session.config ?? sessions[0]?.session.config;
-		const res = await createSession({
-			agent_id: urlAgentId,
-			...(seedConfig?.chat_model_config
-				? { chat_model_config: seedConfig.chat_model_config }
-				: {}),
-			...(seedConfig?.fallback_chat_model_config
-				? { fallback_chat_model_config: seedConfig.fallback_chat_model_config }
-				: {}),
-			...(seedConfig?.realtime_model_config
-				? { realtime_model_config: seedConfig.realtime_model_config }
-				: {}),
-		});
-		navigate(`/chat/${urlAgentId}/${res.session_id}`);
+	const handleCreateSession = async (choice?: ChatModelConfig) => {
+		if (!selectedAgent || creationPending.current) return;
+		creationPending.current = true;
+		setCreatingSession(true);
+		const origin = window.location.pathname;
+		try {
+			const agentId = selectedAgent.id;
+			const seed = currentView?.session.config ?? sessions[0]?.session.config;
+			const latest = await catalog.refetch();
+			if (latest.isError || !latest.data || window.location.pathname !== origin) return;
+			const credentials = latest.data.credentials;
+			const inherit = (config: ChatModelConfig | null | undefined) => {
+				const card = lookupModel(credentials, config);
+				return config && card && hasValidLevel(card, config) ? config : undefined;
+			};
+			if (choice && !lookupModel(credentials, choice)) {
+				toast.error(t('catalog.invalidModel'));
+				return;
+			}
+			const primary = choice ?? inherit(seed?.chat_model_config) ?? firstModel(credentials);
+			const fallback = inherit(seed?.fallback_chat_model_config);
+			const res = await createSession({
+				agent_id: agentId,
+				...(primary ? { chat_model_config: primary } : {}),
+				...(fallback ? { fallback_chat_model_config: fallback } : {}),
+				...(seed?.realtime_model_config
+					? { realtime_model_config: seed.realtime_model_config }
+					: {}),
+			});
+			if (window.location.pathname === origin) navigate(`/chat/${agentId}/${res.session_id}`);
+		} catch {
+			// The API client reports the failed request. Both entry points can retry.
+		} finally {
+			creationPending.current = false;
+			setCreatingSession(false);
+		}
 	};
 
 	const handleAgentDeleted = async () => {
@@ -347,7 +379,23 @@ const ChatPageInner = () => {
 						<SidebarGroupContent className="flex min-h-0 flex-1 flex-col">
 							<SidebarGroup>
 								<SidebarMenu className="mb-2">
-									<Button onClick={handleCreateSession}>
+									{catalog.error && (
+										<Button
+											variant="ghost"
+											onClick={() => void catalog.refetch()}
+										>
+											{t('catalog.reloadFailed')} {t('catalog.reload')}
+										</Button>
+									)}
+									<Button
+										disabled={
+											!selectedAgent ||
+											creatingSession ||
+											catalog.refreshing ||
+											Boolean(catalog.error)
+										}
+										onClick={() => void handleCreateSession()}
+									>
 										<Plus />
 										{t('chat.newSession')}
 									</Button>
@@ -582,6 +630,16 @@ const ChatPageInner = () => {
 				<ChatViewport
 					agentId={effectiveAgentId}
 					sessionId={effectiveSessionId}
+					onStartWithModel={
+						selectedAgent &&
+						!urlSessionId &&
+						!sessionsLoading &&
+						!sessionsError &&
+						sessions.length === 0 &&
+						!creatingSession
+							? handleCreateSession
+							: undefined
+					}
 					onSessionsChanged={refetchSessions}
 				/>
 			</div>

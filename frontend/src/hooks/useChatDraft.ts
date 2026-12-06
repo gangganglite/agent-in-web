@@ -3,6 +3,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 
 export interface ProcessedFile {
 	name: string;
+	mediaType: string;
 	status: 'processing' | 'done';
 	block: ContentBlock | null;
 }

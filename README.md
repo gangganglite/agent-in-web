@@ -65,6 +65,16 @@ printf '%s\n' '<密码>' | uv run python -m app.cli create-user <用户名> --pa
 make start HOST=0.0.0.0 PORT=8600
 ```
 
+## 前端开发（热更新）
+
+`make start` 提供的是 `frontend/dist` 里的构建产物，改 `frontend/src` 后要重新 `make build` 才会生效。开发时改用：
+
+```bash
+make dev
+```
+
+页面仍是 `http://127.0.0.1:8600`，改前端源码即时生效；`/api` 由 Vite 代理到内部端口 `3000` 上的后端（`API_PORT` 可改）。两个端口都能覆盖，例如 `make dev PORT=5173 API_PORT=8600` 改为 5173 打开页面、后端留在 8600。后端代码改动不会自动重载，需要重启 `make dev`。
+
 ## 保存服务日志
 
 把标准输出和标准错误追加保存到项目根目录的 `.run/server.log`：

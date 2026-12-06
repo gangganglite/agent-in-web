@@ -50,6 +50,16 @@ def test_secrets_do_not_leak_to_responses_logs_or_workspace(
         responses.append(masked_list)
         assert "token=••••••••" in masked_list.text
         responses.append(client.get("/api/credentials"))
+        invalid = client.post(
+            "/api/credentials",
+            json={
+                "name": "invalid",
+                "api_key": MODEL_SECRET,
+                "models": [{"id": "duplicate"}, {"id": "duplicate"}],
+            },
+        )
+        assert invalid.status_code == 422
+        responses.append(invalid)
 
         patch = {
             "name": "remote",

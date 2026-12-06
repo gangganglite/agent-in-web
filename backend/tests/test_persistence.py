@@ -25,7 +25,17 @@ def make_settings(data_dir: Path, tmp_path: Path) -> Settings:
 
 
 def populate(client: TestClient, fake: FakeResponsesServer) -> tuple[str, str]:
-    credential_id = create_credential(client, fake.base_url)
+    credential_id = create_credential(
+        client,
+        fake.base_url,
+        models=[
+            {
+                "id": "fake-model",
+                "reasoning_levels": [{"key": "high", "api_value": "deep"}],
+                "output_size": 777,
+            }
+        ],
+    )
     files_map = {
         "AGENTS.md": "持久规则".encode(),
         ".agents/skills/persist-skill/SKILL.md": skill_md("persist-skill", "持久技能"),
@@ -51,7 +61,20 @@ def populate(client: TestClient, fake: FakeResponsesServer) -> tuple[str, str]:
     )
     assert imported.status_code == 201
     agent_id = imported.json()["agent_id"]
-    session_id = create_session(client, agent_id, credential_id)
+    session_id = create_session(
+        client,
+        agent_id,
+        credential_id,
+        extra={
+            "chat_model_config": {
+                "type": "openai_credential",
+                "credential_id": credential_id,
+                "model": "fake-model",
+                "model_class": "openai_response",
+                "parameters": {"level": "high"},
+            }
+        },
+    )
     fake.script([[{"type": "text", "text": "第一段历史"}]])
     send_and_wait(client, agent_id, session_id)
     return agent_id, session_id
@@ -111,6 +134,8 @@ def test_restart_and_copied_data_dir_preserve_everything(tmp_path: Path) -> None
                 params={"agent_id": agent_id},
             )
             assert "已完成。" in messages.text
+            assert fake.requests[-1]["reasoning"]["effort"] == "deep"
+            assert fake.requests[-1]["max_output_tokens"] == 777
 
         copied_dir = tmp_path / "copied-data"
         shutil.copytree(data_dir, copied_dir)

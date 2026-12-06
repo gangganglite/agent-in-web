@@ -493,14 +493,27 @@ export interface CredentialSchemasResponse {
 	schemas: CredentialSchema[];
 }
 
+export interface ReasoningLevel {
+	key: string;
+	api_value: string;
+}
+
+export interface CatalogModel {
+	id: string;
+	label: string | null;
+	context_size: number | null;
+	output_size: number | null;
+	image_input: boolean;
+	reasoning_levels: ReasoningLevel[] | null;
+}
+
 export interface CredentialView extends RecordBase {
 	user_id: string;
-	/**
-	 * Credential payload. When the current viewer is not the owner
-	 * (shared credential), only `type` and `name` are populated —
-	 * secret fields are stripped server-side.
-	 */
-	data: Record<string, unknown>;
+	data: Record<string, unknown> & {
+		name: string;
+		base_url: string | null;
+		models: CatalogModel[];
+	};
 	/**
 	 * Whether the current viewer may PATCH/DELETE this credential.
 	 * `false` for credentials shared with read-only permission.
@@ -509,7 +522,7 @@ export interface CredentialView extends RecordBase {
 }
 
 export interface CreateCredentialRequest {
-	data: Record<string, unknown>;
+	data: { name: string; base_url: string; api_key: string; models: CatalogModel[] };
 }
 
 export interface CreateCredentialResponse {
@@ -517,7 +530,10 @@ export interface CreateCredentialResponse {
 }
 
 export interface UpdateCredentialRequest {
-	data: Record<string, unknown>;
+	data: Omit<CreateCredentialRequest['data'], 'api_key'> & {
+		api_key?: string;
+		expected_updated_at: string;
+	};
 }
 
 export interface CredentialListResponse {

@@ -302,6 +302,16 @@ export const TextInput = forwardRef<TextInputRef, TextInputProps>(
 			disabled || (allowedInputTypes !== undefined && allowedInputTypes.length === 0);
 
 		// Whether any file is still being processed (block send until all done)
+		const acceptsFile = (name: string, type: string) =>
+			!allowedInputTypes ||
+			allowedInputTypes.some((pattern) =>
+				pattern.startsWith('.')
+					? name.toLowerCase().endsWith(pattern.toLowerCase())
+					: pattern.endsWith('/*')
+						? type.startsWith(pattern.slice(0, -1))
+						: type === pattern,
+			);
+		const incompatible = files.some((file) => !acceptsFile(file.name, file.mediaType));
 		const hasProcessing = files.some((f) => f.status === 'processing');
 
 		// A finished attachment is content on its own: the composer can send it
@@ -390,6 +400,7 @@ export const TextInput = forwardRef<TextInputRef, TextInputProps>(
 			if (
 				!hasContent ||
 				disabled ||
+				incompatible ||
 				hasProcessing ||
 				submitting ||
 				speechInputBusy ||
@@ -485,6 +496,7 @@ export const TextInput = forwardRef<TextInputRef, TextInputProps>(
 					disabled:
 						disabled ||
 						!hasContent ||
+						incompatible ||
 						hasProcessing ||
 						submitting ||
 						speechInputBusy ||
@@ -513,16 +525,17 @@ export const TextInput = forwardRef<TextInputRef, TextInputProps>(
 			};
 		})();
 
-		const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-			if (!e.target.files) return;
-			const selected = Array.from(e.target.files);
-			// Reset input value so the same file can be re-selected
-			e.target.value = '';
-
-			selected.forEach((file) => {
+		const addFiles = (selected: FileList) => {
+			if (disabled) return;
+			Array.from(selected).forEach((file) => {
+				if (!acceptsFile(file.name, file.type)) {
+					toast.error(t('catalog.incompatibleAttachment'));
+					return;
+				}
 				// Insert a placeholder in processing state
 				const placeholder: ProcessedFile = {
 					name: file.name,
+					mediaType: file.type,
 					status: 'processing',
 					block: null,
 				};
@@ -558,8 +571,28 @@ export const TextInput = forwardRef<TextInputRef, TextInputProps>(
 				<div
 					id="tour-chat-input"
 					className="flex w-full flex-col rounded-[28px] border bg-background px-2"
+					onDragOver={(e) => {
+						if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+					}}
+					onDrop={(e) => {
+						if (e.dataTransfer.files.length) {
+							e.preventDefault();
+							addFiles(e.dataTransfer.files);
+						}
+					}}
+					onPaste={(e) => {
+						if (e.clipboardData.files.length) {
+							e.preventDefault();
+							addFiles(e.clipboardData.files);
+						}
+					}}
 					data-tour="chat-input"
 				>
+					{incompatible && (
+						<p role="alert" className="p-2 text-sm text-destructive">
+							{t('catalog.incompatibleAttachment')}
+						</p>
+					)}
 					{files.length > 0 && (
 						<AttachmentGroup className={'w-full max-w-full px-1 mt-1'}>
 							{files.map((file) => {
@@ -807,7 +840,10 @@ export const TextInput = forwardRef<TextInputRef, TextInputProps>(
 								type="file"
 								multiple
 								accept={acceptAttr}
-								onChange={handleFileSelect}
+								onChange={(e) => {
+									if (e.target.files) addFiles(e.target.files);
+									e.target.value = '';
+								}}
 								className="hidden"
 							/>
 						</div>

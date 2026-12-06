@@ -33,18 +33,17 @@ export const credentialApi = {
 	}),
 
 	create: (body: CreateCredentialRequest) =>
-		projectClient.post<CreateCredentialResponse>('/credentials', {
-			name: body.data.name,
-			base_url: body.data.base_url,
-			api_key: body.data.api_key,
+		projectClient.post<CreateCredentialResponse>('/credentials', body.data, undefined, {
+			silent: true,
 		}),
 
 	update: async (credentialId: string, body: UpdateCredentialRequest) => {
-		const res = await projectClient.patch<CredentialView>(`/credentials/${credentialId}`, {
-			name: body.data.name,
-			base_url: body.data.base_url,
-			api_key: body.data.api_key,
-		});
+		const res = await projectClient.patch<CredentialView>(
+			`/credentials/${credentialId}`,
+			body.data,
+			undefined,
+			{ silent: true },
+		);
 		return view(res);
 	},
 

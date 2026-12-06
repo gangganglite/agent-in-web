@@ -1,70 +1,49 @@
 import { useQuery } from '@tanstack/react-query';
 
-import { credentialApi, modelApi } from '@/api';
-import type { CredentialView, ModelCard } from '@/api';
+import { credentialApi, type CatalogModel, type ChatModelConfig, type CredentialView } from '@/api';
 
-export interface CredentialWithModels {
-	credential: CredentialView;
-	models: ModelCard[];
-}
-
-/**
- * Fetches all credentials and their available models, grouped by provider type.
- * Provider type is read from `credential.data.type`.
- * Credentials without a `type` field or whose model fetch fails are silently skipped.
- *
- * One credential list plus one model list per provider — the most expensive
- * fan-out on the page, and every model picker in the app mounts it. Cached
- * under a shared query key that credential mutations invalidate.
- */
-async function fetchGroups(): Promise<Record<string, CredentialWithModels[]>> {
-	const { credentials } = await credentialApi.list();
-	const result: Record<string, CredentialWithModels[]> = {};
-
-	await Promise.all(
-		credentials.map(async (credential) => {
-			const type = credential.data.type as string | undefined;
-			if (!type) return;
-			if (!result[type]) result[type] = [];
-			try {
-				const { models } = await modelApi.list(type);
-				// Newest releases first; unknown dates last, then model name.
-				result[type].push({
-					credential,
-					models: [...models].sort((a, b) => {
-						const byReleaseDate = (b.release_date ?? '').localeCompare(
-							a.release_date ?? '',
-						);
-						return (
-							byReleaseDate ||
-							b.name.localeCompare(a.name, undefined, { numeric: true })
-						);
-					}),
-				});
-			} catch {
-				result[type].push({ credential, models: [] });
-			}
-		}),
-	);
-
-	return result;
-}
-
-/**
- * Cache key for the grouped model list. Exported so a credential change —
- * which moves what these groups contain — can invalidate it.
- */
 export const AVAILABLE_MODELS_KEY = ['available-models'];
 
-export function useAvailableModels() {
-	const { data, isPending, error } = useQuery({
-		queryKey: AVAILABLE_MODELS_KEY,
-		queryFn: fetchGroups,
-	});
-
+export function modelConfig(credential: CredentialView, model: CatalogModel): ChatModelConfig {
 	return {
-		groups: data ?? {},
+		type: String(credential.data.type),
+		credential_id: credential.id,
+		model: model.id,
+		model_class: 'openai_response',
+		parameters: {},
+	};
+}
+
+export function lookupModel(credentials: CredentialView[], config?: ChatModelConfig | null) {
+	if (!config || config.model_class !== 'openai_response') return undefined;
+	return credentials
+		.find((c) => c.id === config.credential_id)
+		?.data.models.find((m) => m.id === config.model);
+}
+
+export function hasValidLevel(model: CatalogModel, config: ChatModelConfig) {
+	const level = config.parameters?.level;
+	return level == null || Boolean(model.reasoning_levels?.some((item) => item.key === level));
+}
+
+export function firstModel(credentials: CredentialView[]) {
+	const credential = credentials.find((c) => c.data.models.length);
+	return credential ? modelConfig(credential, credential.data.models[0]) : null;
+}
+
+const empty: CredentialView[] = [];
+export function useAvailableModels() {
+	const { data, isPending, isFetching, error, refetch } = useQuery({
+		queryKey: AVAILABLE_MODELS_KEY,
+		queryFn: credentialApi.list,
+		staleTime: 0,
+		refetchOnWindowFocus: true,
+	});
+	return {
+		credentials: data?.credentials ?? empty,
 		loading: isPending,
-		error: error as Error | null,
+		refreshing: isFetching,
+		error,
+		refetch,
 	};
 }

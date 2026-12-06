@@ -86,13 +86,23 @@ export async function modelRequests(): Promise<unknown[]> {
 	return body.requests;
 }
 
-export async function addCredential(page: Page, name: string, baseUrl: string, key: string) {
+export async function addCredential(
+	page: Page,
+	name: string,
+	baseUrl: string,
+	key: string,
+	model: string | null = 'my-custom-model',
+) {
 	await page.getByRole('button', { name: '凭证', exact: true }).click();
 	await page.getByRole('button', { name: 'OpenAI Responses' }).click();
 	const dialog = page.getByRole('dialog');
 	await dialog.getByLabel('名称').fill(name);
 	await dialog.getByLabel('接口地址').fill(baseUrl);
 	await dialog.getByLabel('密钥').fill(key);
+	if (model) {
+		await dialog.getByRole('button', { name: '添加模型' }).click();
+		await dialog.getByLabel('模型 ID').fill(model);
+	}
 	await dialog.getByRole('button', { name: '创建' }).click();
 	await expect(dialog).toBeHidden();
 	await expect(page.getByRole('button', { name, exact: true })).toBeVisible();
