@@ -6,7 +6,7 @@ from agentscope.credential import CredentialFactory, OpenAICredential
 from fastapi.testclient import TestClient
 
 from app.core.catalog_model import CatalogCredential
-from app.main import build_app
+from main import build_app
 from tests.conftest import list_users, login, make_user_sync
 
 PASSWORD_A = "password-a"
@@ -146,7 +146,7 @@ def test_catalog_round_trip_and_restart(app_ctx, owner_client) -> None:
         assert rows[second.json()["credential_id"]]["data"]["models"] == data["models"]
         user_id = list_users(app_ctx)[0].id
         record = restarted.portal.call(
-            restarted.app.state.storage.get_credential, user_id, credential_id
+            restarted.app.state.core_app.state.storage.get_credential, user_id, credential_id
         )
         restored = CredentialFactory.from_dict(record.data)
         assert isinstance(restored, CatalogCredential)
@@ -262,7 +262,7 @@ def test_invalid_credential_body_does_not_echo_request(owner_client, caplog) -> 
 def test_credential_without_catalog_projects_empty_directory(app_ctx, owner_client) -> None:
     user_id = list_users(app_ctx)[0].id
     credential_id = owner_client.portal.call(
-        app_ctx.app.state.storage.upsert_credential,
+        app_ctx.app.state.core_app.state.storage.upsert_credential,
         user_id,
         OpenAICredential(name="gateway", api_key=MODEL_SECRET),
     )

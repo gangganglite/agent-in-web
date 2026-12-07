@@ -36,6 +36,10 @@
 
 后端在 `backend/`，基于 AgentScope 2.x 的 Agent Service；前端在 `frontend/`，是上游示例界面的改造版，来源见 `frontend/UPSTREAM.md`。
 
+后端从 `backend/main.py` 启动，`backend/app/router.py` 汇总路由，登录、智能体和凭证的接口分别在各自模块的 `router.py` 中。
+
+模块用 `schemas.py` 定义 HTTP 请求和响应，`application/` 编排用例与事务，`domain/` 定义业务规则，`infrastructure/` 封装各模块的数据库、文件系统或 AgentScope 存储操作。
+
 ## 环境要求
 
 - Python 3.12 或更高版本

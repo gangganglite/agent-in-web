@@ -12,10 +12,9 @@ from fastapi.testclient import TestClient
 from httpx import Response
 from sqlalchemy import select
 
-from app.auth.service import create_user
+from app.auth.infrastructure.models import User
 from app.config import Settings
-from app.db import User
-from app.main import build_app
+from main import build_app
 
 
 class MutableClock:
@@ -52,8 +51,7 @@ def app_ctx(tmp_path: Path) -> Generator[AppContext, None, None]:
 
 def make_user_sync(app_ctx: AppContext, username: str, password: str) -> None:
     async def run() -> None:
-        async with app_ctx.app.state.console_sessionmaker() as db:
-            await create_user(db, username, password, app_ctx.clock())
+        await app_ctx.app.state.auth_service.create_user(username, password, app_ctx.clock())
 
     asyncio.run(run())
 

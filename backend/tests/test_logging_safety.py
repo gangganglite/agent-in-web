@@ -3,7 +3,7 @@ import logging
 from sqlalchemy import insert
 from sqlalchemy.exc import IntegrityError
 
-from app.db import AgentMcp
+from app.agents.infrastructure.models import AgentMcp
 from app.logging_safety import MASK, PINNED_LOGGERS, install_logging_safety
 
 SECRET = "AIW-LOG-SAFETY-SECRET"

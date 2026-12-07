@@ -6,8 +6,8 @@ import pytest
 from agentscope.workspace._local_workspace import LocalWorkspace
 from sqlalchemy import select
 
-from app.agents.mcp_store import McpStore
-from app.db import AgentMcp
+from app.agents.infrastructure.mcp_repository import SqlMcpRepository
+from app.agents.infrastructure.models import AgentMcp
 from tests.conftest import create_agent, login, make_user_sync
 
 PASSWORD = "password123"
@@ -171,13 +171,13 @@ def test_import_failure_rolls_back(
         async def fail_replace_all(self, agent_id: str, clients: list[dict]) -> None:
             raise RuntimeError("injected mcp failure")
 
-        monkeypatch.setattr(McpStore, "replace_all", fail_replace_all)
+        monkeypatch.setattr(SqlMcpRepository, "replace_all", fail_replace_all)
     elif failure_point == "record":
 
         async def fail_upsert(self, user_id_inner, record):
             raise RuntimeError("injected record failure")
 
-        storage = app_ctx.app.state.storage
+        storage = app_ctx.app.state.core_app.state.storage
         monkeypatch.setattr(type(storage), "upsert_agent", fail_upsert)
 
     workspaces_before = set((Path(app_ctx.settings.data_dir) / "workspaces").glob("*"))

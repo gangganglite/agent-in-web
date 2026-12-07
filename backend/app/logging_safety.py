@@ -2,7 +2,8 @@ import logging
 import re
 from typing import Any
 
-MASK = "••••••••"
+from app.shared.constants import MASK as MASK
+
 PINNED_LOGGERS = (
     "aiosqlite",
     "sqlalchemy.engine",

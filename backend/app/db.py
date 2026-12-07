@@ -1,46 +1,17 @@
+from importlib import import_module
 from pathlib import Path
 
-from sqlalchemy import Integer, String
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase
 
 
 class Base(DeclarativeBase):
     pass
-
-
-class User(Base):
-    __tablename__ = "users"
-
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    username: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
-    password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
-    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    locked_until: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    created_at: Mapped[int] = mapped_column(Integer, nullable=False)
-
-
-class AuthSession(Base):
-    __tablename__ = "auth_sessions"
-
-    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    user_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    expires_at: Mapped[int] = mapped_column(Integer, nullable=False)
-    created_at: Mapped[int] = mapped_column(Integer, nullable=False)
-
-
-class AgentMcp(Base):
-    __tablename__ = "agent_mcps"
-
-    agent_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    name: Mapped[str] = mapped_column(String(255), primary_key=True)
-    position: Mapped[int] = mapped_column(Integer, nullable=False)
-    client_json: Mapped[str] = mapped_column(String, nullable=False)
 
 
 def make_engine(data_dir: Path) -> AsyncEngine:
@@ -53,6 +24,8 @@ def make_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
 
 
 async def init_console_db(engine: AsyncEngine) -> None:
+    import_module("app.auth.infrastructure.models")
+    import_module("app.agents.infrastructure.models")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 

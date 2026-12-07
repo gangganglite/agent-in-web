@@ -5,6 +5,7 @@
 ## 约定
 
 - 安装依赖或克隆代码时默认不使用代理。只有网络确实不通时，才为该条命令临时设置：`https_proxy=http://127.0.0.1:7890 http_proxy=http://127.0.0.1:7890 all_proxy=socks5://127.0.0.1:7890`。
+- 新增或调整后端用例、路由、仓储、领域事件和目录结构时，先阅读仓库根目录下的 `.agents/rules/backend-structure.md`。[后端应用目录与文件划分](./backend-structure.md)
 
 ## 验证命令
 

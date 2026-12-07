@@ -4,9 +4,8 @@ import getpass
 import sys
 import time
 
-from sqlalchemy.exc import IntegrityError
-
-from app.auth.service import create_user, reset_password
+from app.auth.domain.errors import UsernameTaken
+from app.auth.infrastructure.factory import build_auth_service
 from app.config import Settings, ensure_data_dir
 from app.db import init_console_db, make_engine, make_sessionmaker
 from app.logging_safety import install_logging_safety
@@ -27,38 +26,36 @@ async def run_command(args: argparse.Namespace) -> int:
     settings = Settings()
     ensure_data_dir(settings)
     engine = make_engine(settings.data_dir)
-    await init_console_db(engine)
-    sessionmaker = make_sessionmaker(engine)
     try:
+        await init_console_db(engine)
+        auth = build_auth_service(make_sessionmaker(engine))
         try:
             password = read_password(args)
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 1
-        async with sessionmaker() as db:
-            if args.command == "create-user":
-                try:
-                    await create_user(db, args.username, password, int(time.time()))
-                except IntegrityError:
-                    await db.rollback()
-                    print(f"用户名已存在：{args.username}", file=sys.stderr)
-                    return 1
-                except ValueError as exc:
-                    print(str(exc), file=sys.stderr)
-                    return 1
-                print(f"已创建账号：{args.username}")
-                return 0
-            if args.command == "reset-password":
-                try:
-                    changed = await reset_password(db, args.username, password)
-                except ValueError as exc:
-                    print(str(exc), file=sys.stderr)
-                    return 1
-                if not changed:
-                    print(f"用户名不存在：{args.username}", file=sys.stderr)
-                    return 1
-                print(f"已重置密码：{args.username}")
-                return 0
+        if args.command == "create-user":
+            try:
+                await auth.create_user(args.username, password, int(time.time()))
+            except UsernameTaken:
+                print(f"用户名已存在：{args.username}", file=sys.stderr)
+                return 1
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
+            print(f"已创建账号：{args.username}")
+            return 0
+        if args.command == "reset-password":
+            try:
+                changed = await auth.reset_password(args.username, password)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
+            if not changed:
+                print(f"用户名不存在：{args.username}", file=sys.stderr)
+                return 1
+            print(f"已重置密码：{args.username}")
+            return 0
     finally:
         await engine.dispose()
     return 1

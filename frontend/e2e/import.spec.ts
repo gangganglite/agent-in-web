@@ -65,6 +65,17 @@ test('AC-06/AC-07/AC-08/AC-09/AC-25 导入预览、筛选上传、结果、重�
 	const source = join(mkdtempSync(join(tmpdir(), 'aiw-ops-')), 'ops-dir');
 	cpSync(OPS_DIR, source, { recursive: true });
 	const rules = readFileSync(join(source, 'AGENTS.md'), 'utf8');
+	const configPath = join(source, '.codex/config.toml');
+	const backend = join(process.cwd(), '../backend');
+	const config = readFileSync(configPath, 'utf8')
+		.replace('http://127.0.0.1:9/mcp', svc.mcp_url)
+		.replace('AIW-FAKE-E2E-MCP', svc.mcp_secret)
+		.replace(
+			'command = "python3"',
+			`command = ${JSON.stringify(join(backend, '.venv/bin/python'))}`,
+		)
+		.replace('"server.py"', JSON.stringify(join(backend, 'tests/support/mcp_stdio_server.py')));
+	writeFileSync(configPath, config);
 
 	await createUser('e2e-import');
 	await login(page, 'e2e-import');
@@ -94,13 +105,7 @@ test('AC-06/AC-07/AC-08/AC-09/AC-25 导入预览、筛选上传、结果、重�
 	await expect(preview.getByText('cookie.json').locator('..')).toContainText('疑似凭据');
 	await expect(preview.getByLabel('unchecked.txt')).not.toBeChecked();
 	const previewText = (await preview.textContent()) ?? '';
-	for (const hidden of [
-		'.venv',
-		'node_modules',
-		'.codex',
-		'AIW-FAKE-E2E-MCP',
-		'AIW-FAKE-E2E-ENV',
-	]) {
+	for (const hidden of ['.venv', 'node_modules', '.codex', svc.mcp_secret, 'AIW-FAKE-E2E-ENV']) {
 		expect(previewText).not.toContain(hidden);
 	}
 	await expect(preview).toContainText('未勾选的内容不会上传。');

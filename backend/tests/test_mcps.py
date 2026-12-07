@@ -3,7 +3,12 @@ import sys
 import threading
 from pathlib import Path
 
-import app.agents.mcps as mcps_module
+from fastapi.testclient import TestClient
+
+import app.agents.infrastructure.mcp_client as mcps_module
+from app.agents.domain.events import McpConfigChanged
+from app.agents.infrastructure.mcp_repository import SqlMcpTransaction
+from app.agents.infrastructure.workspace import AgentScopeWorkspaces
 from tests.conftest import create_agent, login, make_user_sync
 from tests.support.mcp_http import HTTP_MCP_SECRET, HttpMcpServer
 
@@ -283,3 +288,78 @@ def test_mcp_url_userinfo_is_masked_scrubbed_and_preserved(app_ctx) -> None:
     assert replaced.status_code == 200
     secrets = client.get(f"/api/agents/{agent_id}/mcps/remote/secrets")
     assert secrets.json()["client"]["mcp_config"]["url"] == "http://127.0.0.1:9/mcp"
+
+
+def test_config_events_observe_committed_changes(app_ctx, monkeypatch) -> None:
+    agent_id = setup_agent(app_ctx)
+    client = app_ctx.client
+    service = app_ctx.app.state.agent_services.mcps
+    events = []
+
+    async def on_change(event: McpConfigChanged) -> None:
+        async with service.transaction() as tx:
+            config = await tx.mcps.get(event.agent_id, "remote")
+        events.append((event, config["mcp_config"]["url"] if config else None))
+
+    monkeypatch.setattr(service, "on_change", on_change)
+    url = f"/api/agents/{agent_id}/mcps"
+    original = "http://127.0.0.1:9/mcp"
+    updated = "http://127.0.0.1:9/updated"
+    assert client.post(url, json=http_client(original)).status_code == 201
+    assert client.patch(f"{url}/remote", json=http_client(updated)).status_code == 200
+    assert client.delete(f"{url}/remote").status_code == 204
+    assert events == [
+        (McpConfigChanged(agent_id, "added"), original),
+        (McpConfigChanged(agent_id, "updated"), updated),
+        (McpConfigChanged(agent_id, "deleted"), None),
+    ]
+
+
+def test_config_commit_failure_rolls_back_without_event(app_ctx, monkeypatch) -> None:
+    agent_id = setup_agent(app_ctx)
+    service = app_ctx.app.state.agent_services.mcps
+    events = []
+
+    async def on_change(event: McpConfigChanged) -> None:
+        events.append(event)
+
+    async def fail_commit(transaction: SqlMcpTransaction) -> None:
+        await transaction.db.flush()
+        raise RuntimeError("injected commit failure")
+
+    monkeypatch.setattr(service, "on_change", on_change)
+    monkeypatch.setattr(SqlMcpTransaction, "commit", fail_commit)
+    url = f"/api/agents/{agent_id}/mcps"
+    client = TestClient(app_ctx.app, raise_server_exceptions=False)
+    client.cookies.update(app_ctx.client.cookies)
+    assert client.post(url, json=http_client("http://127.0.0.1:9/mcp")).status_code == 500
+    assert app_ctx.client.get(url).json() == {"mcps": []}
+    assert events == []
+
+
+def test_refresh_failure_keeps_committed_config_and_reload_uses_it(
+    app_ctx, monkeypatch, caplog
+) -> None:
+    agent_id = setup_agent(app_ctx)
+    manager = None
+
+    async def fail_refresh(workspaces: AgentScopeWorkspaces, agent_id: str) -> None:
+        nonlocal manager
+        manager = workspaces.manager
+        raise RuntimeError("AIW-FAKE-REFRESH-DETAIL")
+
+    monkeypatch.setattr(AgentScopeWorkspaces, "evict", fail_refresh)
+    url = f"/api/agents/{agent_id}/mcps"
+    response = app_ctx.client.post(url, json=http_client("http://127.0.0.1:9/mcp"))
+    assert response.status_code == 500
+    assert "AIW-FAKE-REFRESH-DETAIL" not in response.text + caplog.text
+    assert [item["name"] for item in app_ctx.client.get(url).json()["mcps"]] == ["remote"]
+    assert manager is not None
+    assert app_ctx.client.portal is not None
+    user_id = app_ctx.client.portal.call(
+        app_ctx.app.state.auth_service.resolve_user_id,
+        app_ctx.client.cookies["aiw_session"],
+        app_ctx.clock(),
+    )
+    workspace = app_ctx.client.portal.call(manager.get_workspace, user_id, agent_id, "", None)
+    assert [mcp.name for mcp in workspace.default_mcps] == ["remote"]

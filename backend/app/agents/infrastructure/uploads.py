@@ -1,40 +1,21 @@
 import json
-import re
 import shutil
 import uuid
+from collections.abc import AsyncIterable, AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
-from fastapi import HTTPException, Request
 from python_multipart import MultipartParser
 from python_multipart.exceptions import FormParserError
 from python_multipart.multipart import parse_options_header
 
-RESERVED_TOP = frozenset({"skills", "sessions", "data", ".mcp"})
+from app.agents.domain.errors import UploadRejected, UploadTooLarge
+from app.agents.domain.import_manifest import safe_relative
+
 MAX_IMPORT_BYTES = 200 * 1024 * 1024
 MAX_IMPORT_FILES = 10000
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
-
-
-def safe_relative(path: str, status_code: int = 400) -> PurePosixPath:
-    if not path or "\x00" in path or "\\" in path or re.match(r"^[A-Za-z]:", path):
-        raise HTTPException(status_code=status_code, detail="路径不合法")
-    rel = PurePosixPath(path)
-    raw_parts = path.split("/")
-    if rel.is_absolute() or any(part in ("", ".", "..") for part in raw_parts):
-        raise HTTPException(status_code=status_code, detail="路径不合法")
-    return rel
-
-
-def is_reserved(path: str) -> bool:
-    return safe_relative(path).parts[0] in RESERVED_TOP
-
-
-class UploadRejected(Exception):
-    def __init__(self, status_code: int, detail: str) -> None:
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
 
 
 class StreamingUpload:
@@ -56,9 +37,6 @@ class StreamingUpload:
         self.current_size = 0
         self.current_written = 0
         self.current_relative: PurePosixPath | None = None
-
-    def reject(self, status_code: int, detail: str) -> None:
-        raise UploadRejected(status_code, detail)
 
     def on_part_begin(self) -> None:
         self.header_name = b""
@@ -85,26 +63,23 @@ class StreamingUpload:
 
     def validate_entries(self, entries: Any) -> list[tuple[PurePosixPath, int]]:
         if not isinstance(entries, list):
-            self.reject(422, "上传清单格式不正确")
+            raise UploadRejected("上传清单格式不正确")
         if len(entries) > self.max_files:
-            self.reject(413, "文件数量超过上限")
+            raise UploadTooLarge("文件数量超过上限")
         prepared = []
         seen = set()
         for entry in entries:
             if not isinstance(entry, dict):
-                self.reject(422, "上传清单格式不正确")
+                raise UploadRejected("上传清单格式不正确")
             declared_path = entry.get("path")
             declared_size = entry.get("size")
             if not isinstance(declared_path, str) or not declared_path:
-                self.reject(422, "上传清单格式不正确")
+                raise UploadRejected("上传清单格式不正确")
             if not isinstance(declared_size, int) or declared_size < 0:
-                self.reject(422, "上传清单格式不正确")
-            try:
-                rel = safe_relative(declared_path)
-            except HTTPException as exc:
-                self.reject(exc.status_code, str(exc.detail))
+                raise UploadRejected("上传清单格式不正确")
+            rel = safe_relative(declared_path)
             if rel.as_posix() in seen:
-                self.reject(422, "上传清单与实际文件不一致")
+                raise UploadRejected("上传清单与实际文件不一致")
             seen.add(rel.as_posix())
             prepared.append((rel, declared_size))
         return prepared
@@ -113,24 +88,24 @@ class StreamingUpload:
         try:
             manifest = json.loads(bytes(self.manifest_bytes).decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            self.reject(422, "上传清单格式不正确")
+            raise UploadRejected("上传清单格式不正确") from None
         if not isinstance(manifest, dict):
-            self.reject(422, "上传清单格式不正确")
+            raise UploadRejected("上传清单格式不正确")
         self.entries = self.validate_entries(manifest.get("entries"))
         self.manifest = manifest
 
     def open_file_part(self) -> None:
         if self.manifest is None:
-            self.reject(422, "上传清单必须排在文件之前")
+            raise UploadRejected("上传清单必须排在文件之前")
         if self.file_index >= len(self.entries):
-            self.reject(422, "上传清单与实际文件不一致")
+            raise UploadRejected("上传清单与实际文件不一致")
         rel, size = self.entries[self.file_index]
         target = self.staging_root / Path(*rel.parts)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             self.current_file = target.open("wb")
         except OSError:
-            self.reject(422, "上传清单与实际文件不一致")
+            raise UploadRejected("上传清单与实际文件不一致") from None
         self.current_size = size
         self.current_relative = rel
 
@@ -138,42 +113,42 @@ class StreamingUpload:
         try:
             _, options = parse_options_header(self.content_disposition)
         except ValueError:
-            self.reject(422, "上传清单格式不正确")
+            raise UploadRejected("上传清单格式不正确") from None
         raw_name = options.get(b"name")
         if raw_name is None:
-            self.reject(422, "上传清单格式不正确")
+            raise UploadRejected("上传清单格式不正确")
         name = raw_name.decode("utf-8", errors="replace")
         has_filename = b"filename" in options
         if name == "manifest" and not has_filename:
             if self.manifest is not None:
-                self.reject(422, "上传清单格式不正确")
+                raise UploadRejected("上传清单格式不正确")
             self.part_kind = "manifest"
             return
         if name == "files" and has_filename:
             self.part_kind = "file"
             self.open_file_part()
             return
-        self.reject(422, "上传清单格式不正确")
+        raise UploadRejected("上传清单格式不正确")
 
     def on_part_data(self, data: bytes, start: int, end: int) -> None:
         chunk = data[start:end]
         if self.part_kind == "manifest":
             if len(self.manifest_bytes) + len(chunk) > MAX_MANIFEST_BYTES:
-                self.reject(413, "上传清单超过上限")
+                raise UploadTooLarge("上传清单超过上限")
             self.manifest_bytes.extend(chunk)
             return
         if self.part_kind == "file":
             self.total += len(chunk)
             if self.total > self.max_bytes:
-                self.reject(413, "上传内容超过 200 MiB")
+                raise UploadTooLarge("上传内容超过 200 MiB")
             self.current_written += len(chunk)
             if self.current_written > self.current_size:
-                self.reject(422, "上传清单与实际文件不一致")
+                raise UploadRejected("上传清单与实际文件不一致")
             if self.current_file is not None:
                 try:
                     self.current_file.write(chunk)
                 except OSError:
-                    self.reject(422, "上传清单与实际文件不一致")
+                    raise UploadRejected("上传清单与实际文件不一致") from None
 
     def on_part_end(self) -> None:
         if self.part_kind == "manifest":
@@ -183,7 +158,7 @@ class StreamingUpload:
                 self.current_file.close()
                 self.current_file = None
             if self.current_written != self.current_size:
-                self.reject(422, "上传清单与实际文件不一致")
+                raise UploadRejected("上传清单与实际文件不一致")
             assert self.current_relative is not None
             self.paths.append(self.current_relative.as_posix())
             self.file_index += 1
@@ -210,44 +185,51 @@ class StreamingUpload:
 
 
 async def stage_upload(
-    request: Request,
+    content_type: str,
+    stream: AsyncIterable[bytes],
     staging_root: Path,
     max_bytes: int = MAX_IMPORT_BYTES,
     max_files: int = MAX_IMPORT_FILES,
 ) -> tuple[dict[str, Any], list[str]]:
-    content_type = request.headers.get("content-type", "")
     try:
         _, params = parse_options_header(content_type)
         boundary = params[b"boundary"]
     except (KeyError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail="上传清单格式不正确") from exc
+        raise UploadRejected("上传清单格式不正确") from exc
 
     upload = StreamingUpload(staging_root, max_bytes, max_files)
     staging_root.mkdir(parents=True, exist_ok=False)
     parser = MultipartParser(boundary, upload.callbacks())
     try:
-        async for chunk in request.stream():
+        async for chunk in stream:
             parser.write(chunk)
         parser.finalize()
         if upload.manifest is None:
-            upload.reject(422, "上传清单格式不正确")
+            raise UploadRejected("上传清单格式不正确")
         if upload.file_index != len(upload.entries):
-            upload.reject(422, "上传清单与实际文件不一致")
-    except UploadRejected as exc:
-        upload.close_current_file()
-        shutil.rmtree(staging_root, ignore_errors=True)
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+            raise UploadRejected("上传清单与实际文件不一致")
+        return upload.manifest, upload.paths
     except FormParserError as exc:
+        raise UploadRejected("上传清单格式不正确") from exc
+    finally:
         upload.close_current_file()
-        shutil.rmtree(staging_root, ignore_errors=True)
-        raise HTTPException(status_code=422, detail="上传清单格式不正确") from exc
-    except Exception:
-        upload.close_current_file()
-        shutil.rmtree(staging_root, ignore_errors=True)
-        raise
-    assert upload.manifest is not None
-    return upload.manifest, upload.paths
 
 
 def new_staging_dir(tmp_root: Path) -> Path:
     return tmp_root / f"upload-{uuid.uuid4().hex}"
+
+
+class MultipartUploads:
+    def __init__(self, tmp_root: Path) -> None:
+        self.tmp_root = tmp_root
+
+    @asynccontextmanager
+    async def stage(
+        self, content_type: str, stream: AsyncIterable[bytes]
+    ) -> AsyncIterator[tuple[Path, dict[str, Any], list[str]]]:
+        staging = new_staging_dir(self.tmp_root)
+        try:
+            manifest, paths = await stage_upload(content_type, stream, staging)
+            yield staging, manifest, paths
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)

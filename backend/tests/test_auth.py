@@ -5,9 +5,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app.auth.infrastructure.models import AuthSession, User
 from app.config import Settings
-from app.db import AuthSession, User
-from app.main import build_app
+from main import build_app
 from tests.conftest import AppContext, list_users, login, run_cli
 
 PASSWORD_A = "password-a-123"
@@ -109,10 +109,7 @@ def test_cookie_attributes_and_secure_flag(
     with TestClient(secure_app) as secure_client:
 
         async def add_user() -> None:
-            async with secure_app.state.console_sessionmaker() as db:
-                from app.auth.service import create_user
-
-                await create_user(db, "secure-user", PASSWORD_A, 1)
+            await secure_app.state.auth_service.create_user("secure-user", PASSWORD_A, 1)
 
         asyncio.run(add_user())
         secure_response = login(secure_client, "secure-user", PASSWORD_A)

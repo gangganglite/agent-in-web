@@ -1,16 +1,7 @@
-from __future__ import annotations
-
 import copy
-import json
 from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
 
-from agentscope.mcp import MCPClient
-from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-from app.db import AgentMcp
-
-MASK = "••••••••"
+from app.shared.constants import MASK
 
 
 def _query_items(url: str) -> list[tuple[str, str]]:
@@ -106,76 +97,3 @@ def scrub(message: str, client: dict) -> str:
         message = message.replace(value, MASK)
         message = message.replace(quote_plus(value), MASK)
     return message
-
-
-def validate_client(client: dict) -> dict:
-    return MCPClient.model_validate(client).model_dump(mode="json", exclude_none=True)
-
-
-class McpStore:
-    def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
-        self._sessionmaker = sessionmaker
-
-    async def list(self, agent_id: str) -> list[dict]:
-        async with self._sessionmaker() as db:
-            result = await db.execute(
-                select(AgentMcp).where(AgentMcp.agent_id == agent_id).order_by(AgentMcp.position),
-            )
-            return [json.loads(row.client_json) for row in result.scalars()]
-
-    async def get(self, agent_id: str, name: str) -> dict | None:
-        async with self._sessionmaker() as db:
-            row = await db.get(AgentMcp, (agent_id, name))
-            return json.loads(row.client_json) if row else None
-
-    async def add(self, agent_id: str, client: dict) -> None:
-        async with self._sessionmaker() as db:
-            result = await db.execute(
-                select(AgentMcp.position).where(AgentMcp.agent_id == agent_id),
-            )
-            position = max(list(result.scalars()) or [-1]) + 1
-            db.add(
-                AgentMcp(
-                    agent_id=agent_id,
-                    name=client["name"],
-                    position=position,
-                    client_json=json.dumps(client, ensure_ascii=False),
-                ),
-            )
-            await db.commit()
-
-    async def update(self, agent_id: str, name: str, client: dict) -> None:
-        async with self._sessionmaker() as db:
-            row = await db.get(AgentMcp, (agent_id, name))
-            if row is not None:
-                row.client_json = json.dumps(client, ensure_ascii=False)
-                await db.commit()
-
-    async def delete(self, agent_id: str, name: str) -> None:
-        async with self._sessionmaker() as db:
-            await db.execute(
-                delete(AgentMcp).where(AgentMcp.agent_id == agent_id, AgentMcp.name == name),
-            )
-            await db.commit()
-
-    async def replace_all(self, agent_id: str, clients: list[dict]) -> None:
-        async with self._sessionmaker() as db:
-            await db.execute(delete(AgentMcp).where(AgentMcp.agent_id == agent_id))
-            for position, client in enumerate(clients):
-                db.add(
-                    AgentMcp(
-                        agent_id=agent_id,
-                        name=client["name"],
-                        position=position,
-                        client_json=json.dumps(client, ensure_ascii=False),
-                    ),
-                )
-            await db.commit()
-
-    async def delete_all(self, agent_id: str) -> None:
-        async with self._sessionmaker() as db:
-            await db.execute(delete(AgentMcp).where(AgentMcp.agent_id == agent_id))
-            await db.commit()
-
-    async def clients_for(self, agent_id: str) -> list[MCPClient]:
-        return [MCPClient.model_validate(client) for client in await self.list(agent_id)]

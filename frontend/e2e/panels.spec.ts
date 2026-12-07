@@ -194,7 +194,7 @@ test('AC-11/AC-17 MCP 清单、密钥、小眼睛、隔离、删除智能体', a
 
 	await page.getByRole('button', { name: '编辑' }).first().click();
 	edit = page.getByRole('dialog');
-	await edit.getByLabel('网址').fill('http://127.0.0.1:9/mcp?token=••••••••');
+	await edit.getByLabel('网址').fill(`${svc.mcp_url}-unavailable?token=••••••••`);
 	await edit.getByRole('button', { name: '保存' }).click();
 	await expect(edit).toBeHidden();
 	await expect(page.getByTitle('无法连接')).toHaveCount(1, { timeout: 30000 });

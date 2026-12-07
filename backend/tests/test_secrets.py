@@ -96,7 +96,7 @@ def test_secrets_do_not_leak_to_responses_logs_or_workspace(
             "is_stateful": False,
             "mcp_config": {
                 "type": "http_mcp",
-                "url": "http://127.0.0.1:9/mcp?token=••••••••",
+                "url": f"{server.url}-unavailable?token=••••••••",
                 "headers": {"Authorization": "••••••••"},
             },
         }

@@ -2,7 +2,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.auth.service import COOKIE_NAME, resolve_user_id
+from app.auth.schemas import COOKIE_NAME
 
 Message = dict[str, Any]
 Scope = dict[str, Any]
@@ -60,8 +60,7 @@ class AuthGate:
             return
         outer_app = scope["app"]
         token = read_cookie(scope, COOKIE_NAME)
-        async with outer_app.state.console_sessionmaker() as db:
-            user_id = await resolve_user_id(db, token, outer_app.state.clock())
+        user_id = await outer_app.state.auth_service.resolve_user_id(token, outer_app.state.clock())
         if user_id is None:
             await json_response(receive, send, 401, {"detail": "未登录"})
             return

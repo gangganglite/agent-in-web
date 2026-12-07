@@ -3,9 +3,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.auth.service import create_user
 from app.config import Settings
-from app.main import build_app
+from main import build_app
 
 
 def test_boot_health_lifespan_and_data_dir(tmp_path: Path) -> None:
@@ -38,8 +37,7 @@ def test_frontend_fallback_and_api_404(tmp_path: Path) -> None:
     with TestClient(app) as client:
 
         async def add_user() -> None:
-            async with app.state.console_sessionmaker() as db:
-                await create_user(db, "boot-user", "boot-password", 1)
+            await app.state.auth_service.create_user("boot-user", "boot-password", 1)
 
         import asyncio
 
@@ -78,7 +76,7 @@ def test_console_engine_closed_when_core_lifespan_fails(tmp_path, monkeypatch) -
 
     import pytest
 
-    from app.main import close_engine as original_close_engine
+    from main import close_engine as original_close_engine
 
     settings = Settings(
         data_dir=tmp_path / "data",
@@ -96,7 +94,7 @@ def test_console_engine_closed_when_core_lifespan_fails(tmp_path, monkeypatch) -
         raise RuntimeError("startup failure")
         yield
 
-    monkeypatch.setattr("app.main.close_engine", counting_close)
+    monkeypatch.setattr("main.close_engine", counting_close)
     monkeypatch.setattr(app.state.core_app.router, "lifespan_context", broken_lifespan)
     with pytest.raises(RuntimeError, match="startup failure"), TestClient(app):
         pass

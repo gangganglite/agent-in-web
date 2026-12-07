@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.config import Settings
-from app.main import build_app
+from main import build_app
 from tests.conftest import (
     create_credential,
     create_session,

@@ -1,10 +1,26 @@
+from collections.abc import AsyncIterable, Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
-from fastapi import HTTPException, Request
+from fastapi import Request
+
+from app.agents.application.files import FilesService
+from app.agents.application.mcps import McpService
+from app.agents.application.skills import SkillService
 
 
-async def owned_agent(request: Request, agent_id: str) -> Any:
-    record = await request.app.state.storage.get_agent(request.scope["aiw_user_id"], agent_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Not Found")
-    return record
+@dataclass(frozen=True)
+class AgentServices:
+    mcps: McpService
+    files: FilesService
+    skills: SkillService
+    import_agent: Callable[[str, str, AsyncIterable[bytes]], Awaitable[dict[str, Any]]]
+    delete_agent: Callable[[str, str], Awaitable[None]]
+
+
+def services(request: Request) -> AgentServices:
+    return request.app.state.agent_services
+
+
+def current_user(request: Request) -> str:
+    return request.scope["aiw_user_id"]
