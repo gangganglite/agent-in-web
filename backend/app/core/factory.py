@@ -9,6 +9,7 @@ from app.config import Settings
 from app.core.agent_cls import ConsoleAgent
 from app.core.catalog_model import CatalogCredential
 from app.core.workspace_manager import AgentWorkspaceManager
+from app.observability import agent_tracing_middlewares
 
 
 async def scoped_user_id(request: Request) -> str:
@@ -35,6 +36,7 @@ def build_core_app(settings: Settings, workspace_manager: AgentWorkspaceManager)
         enable_scheduler=False,
         enable_channel_worker=False,
         custom_agent_cls=ConsoleAgent,
+        extra_agent_middlewares=agent_tracing_middlewares(settings),
     )
     core_app.dependency_overrides[get_current_user_id] = scoped_user_id
     return core_app

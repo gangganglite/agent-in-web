@@ -7,6 +7,7 @@ from functools import partial
 from agentscope.mcp import MCPClient
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from opentelemetry.sdk.trace import TracerProvider
 
 from app.agents.application.delete_agent import delete_agent
 from app.agents.application.event_handlers import on_mcp_config_changed
@@ -37,6 +38,7 @@ from app.credentials.application.service import CredentialService
 from app.credentials.infrastructure.repository import AgentScopeCredentials
 from app.db import close_engine, init_console_db, make_engine, make_sessionmaker
 from app.logging_safety import install_logging_safety
+from app.observability import setup_tracing, shutdown_tracing
 from app.router import fallback_router, router
 from app.shared.errors import ApplicationError
 
@@ -45,15 +47,20 @@ from app.shared.errors import ApplicationError
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = app.state.settings
     core_app = app.state.core_app
+    tracing: TracerProvider | None = None
     app.state.core_lifespan_count = 0
     try:
+        tracing = setup_tracing(settings)
         ensure_data_dir(settings)
         await init_console_db(app.state.console_engine)
         async with core_app.router.lifespan_context(core_app):
             app.state.core_lifespan_count += 1
             yield
     finally:
-        await close_engine(app.state.console_engine)
+        try:
+            await close_engine(app.state.console_engine)
+        finally:
+            shutdown_tracing(tracing)
 
 
 def build_app(settings: Settings | None = None) -> FastAPI:
@@ -111,7 +118,10 @@ def build_app(settings: Settings | None = None) -> FastAPI:
         delete_agent=delete_managed_agent,
     )
 
-    app = FastAPI(lifespan=lifespan)
+    app = FastAPI(
+        lifespan=lifespan,
+        telemetry={"tracing": settings.otel_enabled, "operation_spans": False},
+    )
     app.exception_handler(RequestValidationError)(sanitized_validation_error)
     app.exception_handler(ApplicationError)(application_error)
     app.state.settings = settings

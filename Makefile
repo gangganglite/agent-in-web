@@ -13,7 +13,7 @@ build:
 	cd frontend && pnpm build
 
 start:
-	cd backend && uv run uvicorn main:build_app --factory --host $(HOST) --port $(PORT)
+	cd backend && uv run uvicorn main:build_app --factory --host $(HOST) --port $(PORT) --timeout-graceful-shutdown 10
 
 # 前端开发服务器（HMR）。页面地址与 make start 相同（$(PORT)），改前端源码即时生效；
 # /api 经 Vite 代理转发到 $(API_PORT) 上的后端。两个端口都可用变量覆盖，例如
@@ -24,7 +24,7 @@ dev:
 	@printf '页面: http://%s:%s\n' $(HOST) $(PORT)
 	@printf '接口: http://%s:%s（只有 /api 走代理）\n' $(HOST) $(API_PORT)
 	@set -e; set -m; \
-	cd backend && uv run uvicorn main:build_app --factory --host $(HOST) --port $(API_PORT) & \
+	cd backend && uv run uvicorn main:build_app --factory --host $(HOST) --port $(API_PORT) --timeout-graceful-shutdown 10 & \
 	backend_pid=$$!; \
 	trap 'kill -- -$$backend_pid 2>/dev/null || true' EXIT INT TERM; \
 	cd frontend && AIW_API_TARGET=http://$(HOST):$(API_PORT) ./node_modules/.bin/vite --host $(HOST) --port $(PORT) --strictPort

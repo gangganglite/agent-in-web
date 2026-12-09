@@ -90,6 +90,35 @@ make start >> .run/server.log 2>&1
 
 `aiosqlite`、`sqlalchemy.engine`、`sqlalchemy.pool`、`mcp`、`httpx`、`httpx2`、`httpcore`、`httpcore2` 这些日志器被固定在 WARNING，是为了避免数据库参数、MCP 地址和请求头里的密钥进入日志。不要把它们调低。应用还对网址查询参数和 `Bearer` 令牌做日志打码，但日志文件仍应按敏感文件对待。
 
+## OpenTelemetry（可选）
+
+默认关闭。要同时追踪 HTTP 请求和智能体执行，启动服务前设置：
+
+```bash
+AIW_OTEL_ENABLED=true \
+AIW_OTEL_SERVICE_NAME=aiw-console \
+AIW_OTEL_ENDPOINT=http://127.0.0.1:4318/v1/traces \
+make start
+```
+
+应用导出 AgentScope 的执行 span（包括 `invoke_agent`、`chat` 和 `execute_tool`），并为每个被采样的 FastAPI HTTP 请求导出一个入口 span，覆盖控制台及挂载的 `/api/as` 路由。入口 span 可查看请求方法、匹配的路由、状态码和耗时。
+
+`AIW_OTEL_SAMPLE_RATIO` 控制根 trace 的采样率（0–1，默认 1），子 span 跟随父级采样决定。省略 `AIW_OTEL_ENDPOINT` 时，OTel SDK 从标准环境变量（如 `OTEL_EXPORTER_OTLP_ENDPOINT`）读取导出地址。
+
+使用阿里云 ARMS 时，还需要额外设置三个 header 参数：
+
+```bash
+AIW_OTEL_ENDPOINT=https://<your-arms-endpoint>/apm/trace/opentelemetry/v1/traces \
+AIW_OTEL_ARMS_LICENSE_KEY=<license-key> \
+AIW_OTEL_ARMS_PROJECT=<project> \
+AIW_OTEL_CMS_WORKSPACE=<workspace> \
+make start
+```
+
+它们分别对应 `x-arms-license-key`、`x-arms-project`、`x-cms-workspace`；不设置时不会发送这三个 header。
+
+trace 会包含模型输入/输出消息、工具参数和结果，OTLP 后端必须按敏感数据管理；接入外部平台前先脱敏或降低采样。
+
 ## 数据目录、备份与迁移
 
 默认数据目录是项目根目录下的 `data/`，可用 `AIW_DATA_DIR` 修改。目录中包含：
